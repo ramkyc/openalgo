@@ -312,13 +312,18 @@ class FyersAdapter:
                     self.logger.debug(f"Mapped {full_symbol} <-> {hsm_token} (brsymbol: {brsym})")
 
                 # Sanity check: every input symbol should have ended up mapped.
+                # Log as ERROR so failures appear in errors.jsonl for diagnosis.
                 unmapped_subs = [
                     f"{s['exchange']}:{s['symbol']}"
                     for s in valid_symbols
                     if f"{s['exchange']}:{s['symbol']}" not in self.symbol_to_hsm
                 ]
                 for fs in unmapped_subs:
-                    self.logger.warning(f"Unmapped subscription: {fs}")
+                    self.logger.warning(
+                        f"Unmapped HSM subscription — symbol will receive no ticks: {fs}. "
+                        "Symbol may be renamed or demerged (e.g. TATAMOTORS→TMPV/TMCV). "
+                        "Update the subscription source to use the current NSE ticker."
+                    )
 
                 # A depth (dp) topic carries only the five book levels: no LTP,
                 # OHLC, volume or traded quantities. Subscribe the same scrip's

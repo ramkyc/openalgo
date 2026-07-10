@@ -1,4 +1,4 @@
-# CLAUDE.md
+# OpenAlgo — fyers_crk instance
 
 Guidance for Claude Code working in this repository. This file carries what is
 **not discoverable by reading the code**: product context, invariants, runtime
@@ -67,6 +67,8 @@ All surfaces share the Sandbox engine (1 Crore sandbox capital, exchange-aligned
 auto square-off, brokerage and statutory charges on every fill) and support
 Telegram alerts.
 
+**This instance:** Flask port 5001 · WebSocket 8766 · ZMQ 5556 · Cookie `openalgo_crk` · Broker: Fyers (primary account)
+
 Repository: https://github.com/marketcalls/openalgo
 Documentation: https://docs.openalgo.in
 
@@ -80,6 +82,12 @@ specs, PRDs, design, scalping, installation, audits) to its entry file.
 Read `docs/INDEX.md` first, then open only the specific doc you need instead of
 scanning the tree. Do **not** copy or restate docs into a second location — edit
 the source file in `docs/` and every reader sees the change.
+
+`docs/INDEX.md` covers the upstream product surface. It does not yet index this
+instance's own operational docs — go directly to those instead:
+`docs/trading/bot-pipeline.md`, `docs/trading/deployment-checklist.md`,
+`docs/trading/indicator-quirks.md`, `docs/operations/sandbox.md`,
+`docs/operations/troubleshooting.md`.
 
 ## Skills
 
@@ -648,7 +656,7 @@ Session cleanup runs in `teardown_appcontext` after the response is sent.
 `analyzer_update`, `cache_loaded`. The React frontend subscribes to these for
 live dashboards.
 
-Ports: app 5000, WebSocket proxy 8765, ZeroMQ 5555.
+Ports (defaults; this instance's actual values are in the Project section above): app 5000, WebSocket proxy 8765, ZeroMQ 5555.
 
 ### Custom chart indicators are loaded at runtime, never bundled
 
@@ -1312,3 +1320,32 @@ placeholder keys are replaced on first start (`_generate_keys_on_first_run`,
 `.env`. An existing `.env` keeps its real keys and broker values: startup only
 ever replaces the public placeholders. A new placeholder secret in `.sample.env` belongs in
 `_NEW_ENV_SECRETS`, or a fresh install starts with the public placeholder.
+## Live Trading Bot System
+
+**Authoritative research reference:** `~/Developer/options_data/CLAUDE.md` — read before any research or bot work.
+
+**How paper trading actually works:** Bots fire real OpenAlgo REST API orders. OpenAlgo runs in Sandbox mode, which intercepts and simulates fills. No paper-trading flag in bot code — going live = flip the mode toggle in the UI.
+
+**MIS/intraday EOD exit hard limit — 15:14 IST maximum:** The sandbox auto-squaresoff ALL MIS positions at 15:15 IST. Any close order arriving after 15:15 silently fails — the position is already flat and the trade is never written to `performance.db`. Every MIS/intraday bot MUST use `dt_time(15, 14)` or earlier as its EOD exit constant. NRML bots (iron fly) are exempt.
+
+See `docs/trading/bot-pipeline.md` for the full Stage 1–13 guide and technical rules.
+See `docs/trading/deployment-checklist.md` for the gate checklist before any sign-off.
+
+## Broker Token Boundaries
+
+- **`fyers_token_service` (port 5010) belongs solely to the separate `crk_fyers` project.** Nothing in `fyers_crk` should call it, read `FYERS_TOKEN_SERVICE_URL`/`FYERS_TOKEN_BROKER_KEY` expecting it to resolve, or treat its failures as authoritative.
+- **This project authenticates with Fyers via its own OpenAlgo broker login** — the Fyers OAuth flow completed in this instance's UI, stored in this instance's `database/auth_db.py` (`Auth` table). Any code that needs an authenticated Fyers call must source the token from here, via `database.auth_db.get_auth_token_broker(OPENALGO_API_KEY)`.
+- `live_trading/api_utils.py` is **bot-layer code, not core OpenAlgo** — only `live_trading/start_all_bots.py` and the bot scripts import it (core platform code under `app.py`/`blueprints/`/`broker/` never does). It sits outside OpenAlgo's own auth flow and has to reach into `database/auth_db.py` directly to read the token OpenAlgo already holds. `_call_fyers_market_status()` follows this pattern (fixed 2026-06-30, see incident below) — use it as the reference if you add another direct-to-Fyers call from bot code.
+
+**Incident (2026-06-30):** the identical bug found in `fyers_cs` (see that project's CLAUDE.md) existed here too — `_call_fyers_market_status()` sourced its token from `fyers_token_service` instead of this project's own OpenAlgo login. It never bit in practice here because the existing Market-Pulse-via-WebSocket override (added 2026-06-19, after an earlier false-holiday incident) masked the daily 401. Fixed for consistency by rewiring the token source to `auth_db.get_auth_token_broker()`, same as `fyers_cs`.
+
+## Repository Philosophy
+
+Prefer:
+- Shared utilities
+- Deterministic automation
+- Graph-driven architecture understanding
+
+Avoid:
+- Duplicated utilities
+- Recursive raw repo traversal

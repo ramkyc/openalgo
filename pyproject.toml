@@ -183,6 +183,8 @@ dependencies = [
   # Holds the agent's own secret key in Windows Credential Manager or the macOS
   # Keychain; Linux keeps it in an owner-only file instead (database/agent_vault.py).
   "keyring==25.7.0",
+  "streamlit>=1.57.0",
+  "watchdog>=6.0.0",
 ]
 
 [tool.uv]
