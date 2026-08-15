@@ -407,9 +407,25 @@ def cleanup_pools_for_user(user_id: str, broker_name: str | None = None) -> int:
         try:
             pool.disconnect()
         except Exception as e:
-            # Best-effort: even if disconnect raises, the pool is already
-            # detached from the registry so the next connect rebuilds.
-            logger.warning(f"Error disconnecting pool {pool_key} during invalidation: {e}")
+            # pool.disconnect() raised before it could tear down its adapters
+            # (e.g. mid-loop). The pool is already detached from the registry,
+            # so a graceful retry can't happen — force-kill each adapter's
+            # background threads (health-check watchdogs, ws reconnect loops)
+            # directly so they don't keep running as unreachable zombies.
+            logger.warning(
+                f"Error disconnecting pool {pool_key} during invalidation: {e}. "
+                "Force-cleaning up its adapters instead."
+            )
+            for adapter in list(getattr(pool, "adapters", [])):
+                try:
+                    if hasattr(adapter, "force_cleanup"):
+                        adapter.force_cleanup()
+                    else:
+                        adapter.disconnect()
+                except Exception as cleanup_err:
+                    logger.warning(
+                        f"Error force-cleaning up adapter in pool {pool_key}: {cleanup_err}"
+                    )
 
     if targets:
         logger.info(

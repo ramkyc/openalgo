@@ -903,6 +903,7 @@ def _store_auth(name, auth_token, broker, feed_token, user_id, revoke):
             prev_token != auth_token
             or prev_feed != feed_token
             or auth_obj.broker != broker
+            or auth_obj.user_id != user_id
             or bool(auth_obj.is_revoked) != bool(revoke)
         )
 
