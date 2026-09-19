@@ -14,6 +14,7 @@ from apscheduler.triggers.interval import IntervalTrigger
 
 from database.apscheduler_jobstore_db import (
     HISTORIFY_JOBSTORE_TABLE,
+    RetryingSQLAlchemyJobStore,
     ensure_jobstore_table,
     get_database_url,
 )
