@@ -933,17 +933,20 @@ BOTS = [
     #   No DTE floor (min_dte=0) — Stage 10 expiry segmentation validated DTE=0/expiry-day trades.
     #   Champion config: 10:30_sl20_tgt0.75 — ALL stages 0-11 PASS after margin recalibration.
     #   10 lots/leg, MIS, NFO weekly NIFTY options.
-    {
-        'name': 'NIFTY ATM Straddle Scalp Bot',
-        'script': 'live_trading/nifty_atm_straddle_scalp_bot/nifty_atm_straddle_scalp_bot.py',
-        'description': (
-            'SELL ATM CE+PE (short straddle), single fixed entry 10:30 IST. '
-            'Per-leg SL 20% (broker SL-M), survivor trailed to breakeven on sibling stop. '
-            'Target 0.75% of margin (13.26% of notional, static). EOD 15:14 IST. '
-            'No DTE floor (min_dte=0). 10 lots/leg, MIS, NFO weekly. '
-            'Champion 10:30_sl20_tgt0.75 — ALL 0-11 stages pass. Paper trading.'
-        )
-    },
+    # NIFTY ATM Straddle Scalp Bot — RETIRED 2026-11-16 (user decision). Its sandbox fills were optimistic vs real book
+    # fills (replay: gross ₹78.6k sandbox vs ₹6.1k realistic over 41 days) and the strategy now runs in cs_fyers
+    # (nifty_straddle_scalp_live, identical rules). Code kept in place; trade history stays in performance.db.
+    # {
+    # 'name': 'NIFTY ATM Straddle Scalp Bot',
+    # 'script': 'live_trading/nifty_atm_straddle_scalp_bot/nifty_atm_straddle_scalp_bot.py',
+    # 'description': (
+    # 'SELL ATM CE+PE (short straddle), single fixed entry 10:30 IST. '
+    # 'Per-leg SL 20% (broker SL-M), survivor trailed to breakeven on sibling stop. '
+    # 'Target 0.75% of margin (13.26% of notional, static). EOD 15:14 IST. '
+    # 'No DTE floor (min_dte=0). 10 lots/leg, MIS, NFO weekly. '
+    # 'Champion 10:30_sl20_tgt0.75 — ALL 0-11 stages pass. Paper trading.'
+    # )
+    # },
 
     # ATM Opening-Range POC Reversion Bot — APPROVED FOR PAPER TRADING
     # (research/atm_opening_range_poc_reversion_study/, ALL 11 pipeline stages, 2026-08-29)

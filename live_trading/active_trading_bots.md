@@ -1192,7 +1192,7 @@ the work, IFVG now the majority (~58-63%) of confirmations.
 
 ## Bot 22 — NIFTY ATM Straddle Scalp Bot
 
-*Added: 2026-08-13 | Status: Paper trading | Research: [results_summary.md](../../../Developer/options_data/research/atm_short_straddle_scalp_study/results_summary.md)*
+*Added: 2026-08-13 | Status: **RETIRED 2026-11-16** (user decision; same rules now run in cs_fyers `nifty_straddle_scalp_live`. Sandbox fills were optimistic: gross ₹78.6k vs ₹6.1k under book-fill replay over 41 days. History kept in performance.db, treat as sandbox-optimistic) | Research: [results_summary.md](../../../Developer/options_data/research/atm_short_straddle_scalp_study/results_summary.md)*
 
 ### Overview
 
