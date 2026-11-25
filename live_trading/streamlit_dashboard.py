@@ -12941,7 +12941,7 @@ def _render_oe_edge_test(BOT: str) -> None:
     import pandas as _pd
     st.markdown("---")
     st.markdown("### Edge test (all variants)")
-    raw = _pd.DataFrame(_paper_db(BOT, "SELECT o.date,o.inst,o.variant,o.ot,o.side,o.est_err_pct,o.t0_bid,o.t0_ask,m.mark,m.exit_px,"
+    raw = _pd.DataFrame(_paper_db(BOT, "SELECT o.date,o.inst,o.variant,o.ot,o.side,o.strike,o.expiry,o.lot,o.est_err_pct,o.t0_bid,o.t0_ask,m.mark,m.exit_px,"
                                        "m.lim_net,m.mkt_net FROM orders o JOIN marks m ON m.key=o.key WHERE o.est_err_pct IS NOT NULL"))
     if raw.empty:
         st.info("No marked orders yet.")
@@ -12949,7 +12949,7 @@ def _render_oe_edge_test(BOT: str) -> None:
     k = ["date", "inst", "variant", "ot", "mark"]
     s_ = raw[raw["side"] == "SELL"].set_index(k)
     b_ = raw[raw["side"] == "BUY"].set_index(k)
-    j = s_[["est_err_pct", "t0_bid", "t0_ask", "exit_px", "mkt_net", "lim_net"]].join(
+    j = s_[["strike", "expiry", "lot", "est_err_pct", "t0_bid", "t0_ask", "exit_px", "mkt_net", "lim_net"]].join(
         b_[["exit_px", "mkt_net", "lim_net"]], lsuffix="_s", rsuffix="_b", how="inner").reset_index()
     j = j.dropna(subset=["mkt_net_s", "mkt_net_b"])
     if j.empty:
@@ -12964,11 +12964,63 @@ def _render_oe_edge_test(BOT: str) -> None:
     j["abs_err"] = j["est_err_pct"].abs()
     j["rule_lim"] = _np.where(sell_rule, j["lim_net_s"], j["lim_net_b"])
 
-    c = st.columns(2)
+    # Delta-hedged rule P&L: static hedge with the index at the 09:15:01 spot (Black-76 delta from the leg's own mid),
+    # closed at the mark's spot, cost 0.02% of hedge notional. Strips the directional part of the rule's P&L.
+    import math as _m
+    sp = _pd.DataFrame(_paper_db(BOT, "SELECT date,inst,mark,spot FROM spots"))
+    sp = sp.set_index(["date", "inst", "mark"])["spot"] if not sp.empty else _pd.Series(dtype=float)
+
+    def _ncdf(x):
+        return 0.5 * (1 + _m.erf(x / _m.sqrt(2)))
+
+    def _b76(F, K, T, v, ot):
+        d1 = (_m.log(F / K) + 0.5 * v * v * T) / (v * _m.sqrt(T))
+        d2 = d1 - v * _m.sqrt(T)
+        return F * _ncdf(d1) - K * _ncdf(d2) if ot == "CE" else K * _ncdf(-d2) - F * _ncdf(-d1)
+
+    def _delta(F, K, T, mid, ot):
+        lo_, hi_ = 0.01, 5.0
+        try:
+            if not (_b76(F, K, T, lo_, ot) <= mid <= _b76(F, K, T, hi_, ot)):
+                return _np.nan
+            for _ in range(60):
+                mid_v = (lo_ + hi_) / 2
+                if _b76(F, K, T, mid_v, ot) < mid:
+                    lo_ = mid_v
+                else:
+                    hi_ = mid_v
+            d1 = (_m.log(F / K) + 0.5 * mid_v * mid_v * T) / (mid_v * _m.sqrt(T))
+            return _ncdf(d1) if ot == "CE" else _ncdf(d1) - 1
+        except Exception:
+            return _np.nan
+
+    _dl, _s0, _s1 = [], [], []
+    for r in j.itertuples():
+        S0 = sp.get((r.date, r.inst, "0915"), _np.nan)
+        S1 = sp.get((r.date, r.inst, r.mark), _np.nan)
+        d_ = _np.nan
+        if S0 == S0 and S1 == S1 and r.expiry:
+            try:
+                T = max((datetime.fromisoformat(r.expiry + "T15:30") - datetime.fromisoformat(r.date + "T09:15")).total_seconds() / 86400 / 365, 1e-4)
+                d_ = _delta(S0, r.strike, T, (r.t0_bid + r.t0_ask) / 2, r.ot)
+            except Exception:
+                d_ = _np.nan
+        _dl.append(d_); _s0.append(S0); _s1.append(S1)
+    j["delta"], j["S0"], j["S1"] = _dl, _s0, _s1
+    nd = _np.where(sell_rule, -1.0, 1.0) * j["delta"] * j["lot"] * 10
+    j["rule_h"] = j["rule"] - nd * (j["S1"] - j["S0"]) - nd.abs() * j["S0"] * 0.0002
+
+    c = st.columns(3)
     marks = sorted(j["mark"].unique())
     mark = c[0].selectbox("Mark", marks, index=min(1, len(marks) - 1), key="oe_edge_mark")
     variants = ["(all)"] + sorted(j["variant"].unique())
     var = c[1].selectbox("Variant for buckets", variants, key="oe_edge_var")
+    min_miss = c[2].number_input("Skip legs with |open - estimate| below (%)", 0.0, 50.0, 5.0, 1.0, key="oe_edge_minmiss",
+                                 help="Legs whose miss is under this carry no edge in the paper data so far (under 5%).")
+    j = j[j["abs_err"] >= min_miss]
+    if j.empty:
+        st.info("No legs pass the miss filter.")
+        return
     ndays = j["date"].nunique()
     if ndays < 20:
         st.warning(f"Only {ndays} trading day(s) of data. The days are the independent observations, so nothing below is "
@@ -12987,13 +13039,17 @@ def _render_oe_edge_test(BOT: str) -> None:
     for (v, m), g in j.groupby(["variant", "mark"]):
         if m != mark:
             continue
-        dd = g.groupby("date").agg(rule=("rule", "sum"), ctrl=("ctrl", "sum"), edge=("edge", "sum"), sell=("mkt_net_s", "sum"))
+        dd = g.groupby("date").agg(rule=("rule", "sum"), ctrl=("ctrl", "sum"), edge=("edge", "sum"), sell=("mkt_net_s", "sum"),
+                                   hedged=("rule_h", lambda x: x.sum(min_count=1)))
         lo, hi = _ci(dd["edge"])
+        hd = dd["hedged"].dropna()
+        hlo, hhi = _ci(hd)
         mv = g[["est_err_pct", "move_pct"]].dropna()
         corr = mv["est_err_pct"].rank().corr(mv["move_pct"].rank()) if len(mv) > 4 else _np.nan
         rows.append({"variant": v, "days": len(dd), "legs": len(g), "rule ₹/day": dd["rule"].mean(),
                      "random-dir ₹/day": dd["ctrl"].mean(), "always-SELL ₹/day": dd["sell"].mean(),
                      "edge ₹/day": dd["edge"].mean(), "edge 95% lo": lo, "edge 95% hi": hi,
+                     "hedged rule ₹/day": hd.mean(), "hedged 95% lo": hlo, "hedged 95% hi": hhi,
                      "days edge>0 %": (dd["edge"] > 0).mean() * 100, "rank corr(err, move)": corr})
     if rows:
         st.markdown(f"#### Rule vs controls · market-at-open fills · mark {mark}")
@@ -13002,7 +13058,9 @@ def _render_oe_edge_test(BOT: str) -> None:
                    "the interval is a day-level bootstrap and an edge needs it to sit above 0. **rank corr(err, move)**: "
                    "Spearman between (open - estimate) and the option's move from the 09:15:01 mid to the mark; a negative "
                    "value supports the sell-rich / buy-cheap rule, near 0 means the estimate carries no information, "
-                   "and it ignores costs. `always-SELL` is the theta baseline any short-premium rule has to beat.")
+                   "and it ignores costs. `always-SELL` is the theta baseline any short-premium rule has to beat. "
+                   "**hedged rule** is the rule P&L after a static delta hedge in the index (0.02% cost): the part that is not "
+                   "direction. It needs its interval above 0 before the estimate itself can be said to carry an edge.")
 
     jb = j[j["mark"] == mark]
     if var != "(all)":
@@ -13010,9 +13068,10 @@ def _render_oe_edge_test(BOT: str) -> None:
     if len(jb):
         jb = jb.assign(bucket=_pd.cut(jb["abs_err"], [0, 5, 15, 1e9], labels=["<5%", "5-15%", ">15%"], right=False))
         bk = (jb.groupby("bucket", observed=True).agg(legs=("edge", "size"), edge_per_leg=("edge", "mean"),
-                                                      rule_per_leg=("rule", "mean"), move_pct=("move_pct", "mean"))
+                                                      rule_per_leg=("rule", "mean"), hedged_per_leg=("rule_h", "mean"),
+                                                      move_pct=("move_pct", "mean"))
               .round(2).reset_index())
-        bk.columns = ["|error|", "legs", "edge ₹/leg", "rule ₹/leg", "avg move % (open mid to mark)"]
+        bk.columns = ["|error|", "legs", "edge ₹/leg", "rule ₹/leg", "hedged rule ₹/leg", "avg move % (open mid to mark)"]
         st.markdown(f"#### By estimate error size · {var} · mark {mark}")
         st.dataframe(bk, hide_index=True, width="stretch")
         st.caption("If the estimate has information the edge should grow with |error|. Flat or random across buckets means no signal.")
@@ -13052,11 +13111,13 @@ def _render_oe_edge_test(BOT: str) -> None:
                    "share that were short (+1 = every leg long). A big edge on an UP or DOWN day with a long-bias near ±1 is "
                    "mostly the rule being directional on a trend day, not the estimate carrying information.")
 
+        rly = jm.groupby(["date", "variant"])["rule"].sum().unstack("variant")
         by = []
         for v in dly.columns:
             for d, g in dly[v].dropna().groupby(day_dir.reindex(dly.index)):
-                by.append({"variant": v, "day": d, "days": len(g), "edge ₹/day": g.mean(),
-                           "days edge>0 %": (g > 0).mean() * 100})
+                by.append({"variant": v, "day": d, "days": len(g), "rule ₹/day": rly[v].reindex(g.index).mean(),
+                           "edge ₹/day": g.mean(), "days edge>0 %": (g > 0).mean() * 100,
+                           "avg long-bias": bias[v].reindex(g.index).mean() if v in bias.columns else _np.nan})
         if by:
             st.markdown(f"#### Edge by day direction · mark {mark}")
             st.dataframe(_pd.DataFrame(by).round(1), hide_index=True, width="stretch")
