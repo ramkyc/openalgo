@@ -804,6 +804,20 @@ def process_fyers_mcx_json(path):
     return token_df
 
 
+def delete_fyers_temp_data(output_path):
+    # Check each file in the directory
+    for filename in os.listdir(output_path):
+        # Construct the full file path
+        file_path = os.path.join(output_path, filename)
+        # If the file is a CSV, delete it
+        if (filename.endswith(".csv") or filename.endswith(".json")) and os.path.isfile(file_path):
+            try:
+                os.remove(file_path)
+                logger.info(f"Deleted {file_path}")
+            except OSError as e:
+                logger.warning(f"Error deleting file {file_path}: {e}")
+
+
 def master_contract_download():
     logger.info("Downloading Master Contract")
 

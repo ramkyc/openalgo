@@ -66,13 +66,13 @@ def test_index_quote_path_not_inflated():
 
 
 def test_index_synthetic_depth_path_not_inflated():
-    """Index Depth fan-out (FyersAdapter -> map_index_to_synthetic_depth).
+    """Index Depth fan-out (FyersAdapter -> map_index_to_depth).
 
     This was the worst offender — it divided by `multiplier` only, dropping
     the /100 entirely.
     """
     mapper = FyersDataMapper()
-    out = mapper.map_index_to_synthetic_depth(
+    out = mapper.map_index_to_depth(
         {
             "type": "if",
             "original_symbol": "NSE_INDEX:NIFTY",

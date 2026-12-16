@@ -43,6 +43,9 @@ class WebSocketProxy:
     Supports dynamic broker selection based on user configuration.
     """
 
+    # Class-level default so a proxy built without __init__ still has it.
+    _adapter_idle_grace_seconds: float = 60.0
+
     def __init__(self, host: str = "127.0.0.1", port: int = 8765):
         """
         Initialize the WebSocket Proxy
@@ -2447,10 +2450,11 @@ class WebSocketProxy:
         Deduped per user: if a grace-period task is already pending, this is
         a no-op -- the pending task will re-check liveness when it fires.
         """
-        task = self._adapter_idle_disconnect_tasks.get(user_id)
+        tasks = self.__dict__.setdefault("_adapter_idle_disconnect_tasks", {})
+        task = tasks.get(user_id)
         if task and not task.done():
             return
-        self._adapter_idle_disconnect_tasks[user_id] = aio.create_task(
+        tasks[user_id] = aio.create_task(
             self._adapter_idle_disconnect_loop(user_id, broker_name)
         )
 
@@ -2492,11 +2496,12 @@ class WebSocketProxy:
 
         Deduped per user: if a retry loop is already running, this is a no-op.
         """
-        task = self._adapter_reconnect_tasks.get(user_id)
+        tasks = self.__dict__.setdefault("_adapter_reconnect_tasks", {})
+        task = tasks.get(user_id)
         if task and not task.done():
             return
         logger.info(f"Scheduling background adapter reconnect for user {user_id} ({broker_name})")
-        self._adapter_reconnect_tasks[user_id] = aio.create_task(
+        tasks[user_id] = aio.create_task(
             self._adapter_reconnect_loop(user_id, broker_name)
         )
 
