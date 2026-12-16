@@ -488,6 +488,11 @@ class NiftyIctAvgSweepBot:
             return
         self.last_bar_time = ts
 
+        # Live bars carry ts as text, bootstrapped bars as Timestamps. A mixed
+        # index made `times[e] >= dt_time(15, 15)` raise TypeError on every bar
+        # (14k+ "WebSocket disconnected" reconnects since 2026-10-13), so signals
+        # never evaluated. Normalise to a real Timestamp at the source.
+        bar_data = {**bar_data, "ts": pd.Timestamp(ts)}
         self.bars.append(bar_data)
         self.nifty_ltp = bar_data["close"]
         logger.info(f"Bar complete [{ts}]: Close={bar_data['close']:.2f} | Total bars={len(self.bars)}")
@@ -548,7 +553,7 @@ class NiftyIctAvgSweepBot:
                                 cur_bar = {
                                     "time_str": bar_time,
                                     "data": {
-                                        "ts": dt_obj.strftime("%Y-%m-%d %H:%M:%00"),
+                                        "ts": dt_obj.strftime("%Y-%m-%d %H:%M:00"),
                                         "open": ltp,
                                         "high": ltp,
                                         "low": ltp,
