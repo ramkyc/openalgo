@@ -186,3 +186,5 @@ SecretStorage==3.5.0; sys_platform == "linux"
 # greenlet>=1.0 with no upper bound.
 gunicorn>=25.0,<26
 eventlet==0.41.2
+streamlit>=1.57.0
+watchdog>=6.0.0

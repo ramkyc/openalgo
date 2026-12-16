@@ -145,7 +145,7 @@ def test_a_position_reversed_during_the_sweep_is_closed_as_it_now_stands(monkeyp
     real_close = PositionManager.close_position
     flipped = []
 
-    def reverse_then_close(self, symbol, exchange, product):
+    def reverse_then_close(self, symbol, exchange, product, strategy=None):
         if not flipped:
             flipped.append(1)
 

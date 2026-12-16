@@ -165,10 +165,11 @@ class BrokerData:
             # Rate-limit gate: serialise all market-data REST calls
             global _market_data_last_ts
             with _market_data_lock:
-                elapsed = time.time() - _market_data_last_ts
-                if elapsed < _MARKET_DATA_MIN_INTERVAL:
-                    time.sleep(_MARKET_DATA_MIN_INTERVAL - elapsed)
-                _market_data_last_ts = time.time()
+                _slot = max(time.time(), _market_data_last_ts + _MARKET_DATA_MIN_INTERVAL)
+                _market_data_last_ts = _slot
+            _wait = _slot - time.time()
+            if _wait > 0:
+                time.sleep(_wait)
 
             # Use depth endpoint to get quotes with OI data
             response = get_api_response(
@@ -371,12 +372,12 @@ class BrokerData:
         # Rate-limit gate: serialise all market-data REST calls
         global _market_data_last_ts
         with _market_data_lock:
-            elapsed = time.time() - _market_data_last_ts
-            if elapsed < _MARKET_DATA_MIN_INTERVAL:
-                wait = _MARKET_DATA_MIN_INTERVAL - elapsed
-                logger.debug(f"Market-data rate limiter: waiting {wait:.2f}s")
-                time.sleep(wait)
-            _market_data_last_ts = time.time()
+            _slot = max(time.time(), _market_data_last_ts + _MARKET_DATA_MIN_INTERVAL)
+            _market_data_last_ts = _slot
+        wait = _slot - time.time()
+        if wait > 0:
+            logger.debug(f"Market-data rate limiter: waiting {wait:.2f}s")
+            time.sleep(wait)
 
         # Bulk /data/quotes for bid/ask/OHLC/LTP/volume (OI not provided in bulk)
         quotes_response = get_api_response(
