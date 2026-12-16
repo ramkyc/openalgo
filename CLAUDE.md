@@ -1,5 +1,7 @@
 # OpenAlgo — fyers_cs instance
 
+@AGENTS.md
+
 Guidance for Claude Code working in this repository. This file carries what is
 **not discoverable by reading the code**: product context, invariants, runtime
 constraints, and conventions. Structure, commands, and config are discoverable —

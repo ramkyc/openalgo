@@ -13,8 +13,10 @@ This project has a graphify knowledge graph at `graphify-out/`.
 | Project | Path | Purpose |
 |---|---|---|
 | **options_data** | `~/Developer/options_data/` | Research pipeline, 11-stage backtesting, DuckDB data store |
-| **fyers_cs** | `~/Developer/fyers_cs/openalgo/` | Secondary account OpenAlgo instance (port 5000) |
-| **fyers_crk** | `~/Developer/fyers_crk/openalgo/` | Primary account OpenAlgo instance (port 5001) — THIS repo |
+| **fyers_cs** | `~/Developer/fyers_cs/openalgo/` | THIS repo: OpenAlgo instance (port 5000), sandbox paper bots |
+| **cs_fyers** | `~/Developer/cs_fyers/` | Direct Fyers API repo for real and paper bots; every new bot goes there |
+
+The user is slowly moving away from this repo and from OpenAlgo. Do not add new bots here.
 
 **When working on a bot or strategy:** always read `~/Developer/options_data/CLAUDE.md` first.
 
