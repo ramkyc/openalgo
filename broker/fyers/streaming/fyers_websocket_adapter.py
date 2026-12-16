@@ -54,6 +54,12 @@ class FyersWebSocketAdapter(BaseBrokerWebSocketAdapter):
     # snappy, long enough that they all collapse into one Fyers symbol-token
     # POST inside FyersAdapter.subscribe_symbols instead of N sequential ones.
     HSM_BATCH_DELAY_SEC = 0.15
+    # A batch whose Fyers symbol-token lookup fails (e.g. transient network
+    # error at the open, 2026-11-17 08:55: BANKNIFTY index never subscribed and
+    # all bots saw no ticks for the day) is retried with these back-offs. The
+    # per-symbol subscribe() reply is already "success" by then, so without
+    # this a failed batch is silently lost.
+    HSM_RETRY_DELAYS_SEC = (5.0, 15.0, 30.0, 60.0, 120.0, 300.0)
 
     def __init__(self):
         super().__init__()
@@ -644,6 +650,7 @@ class FyersWebSocketAdapter(BaseBrokerWebSocketAdapter):
                 self.logger.warning(
                     f"Dropping batch of {len(pending)} HSM subscribes - adapter not connected"
                 )
+                self._retry_hsm_items(pending, "adapter not connected")
                 return
 
             # Group by data_type. Within a group the wire subscription is
@@ -687,7 +694,7 @@ class FyersWebSocketAdapter(BaseBrokerWebSocketAdapter):
 
                 try:
                     if data_type == "DepthUpdate":
-                        self.fyers_adapter.subscribe_depth(symbol_info, _dispatch)
+                        ok = self.fyers_adapter.subscribe_depth(symbol_info, _dispatch)
                     else:
                         self.fyers_adapter.subscribe_quote(symbol_info, _dispatch)
                     self.logger.debug(
