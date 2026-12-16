@@ -351,6 +351,22 @@ _FYERS_MARKET_STATUS_URL = "https://api-t1.fyers.in/data/marketStatus"
 _trading_day_cache: dict = {}   # {"date": date, "result": (bool, str)}
 
 
+def read_broker_token(api_key: str) -> str | None:
+    """
+    Return this instance's broker token as currently stored in the database.
+
+    Bypasses database.auth_db's in-memory cache on purpose: broker_token_service
+    writes the daily token straight into the DB, which cannot clear the cache of
+    an already-running process, so a cached read can keep returning yesterday's
+    expired token (incident 2026-11-26). Raises if the lookup itself fails.
+    """
+    from database.auth_db import get_auth_token, verify_api_key
+    user_id = verify_api_key(api_key)
+    if not user_id:
+        return None
+    return get_auth_token(user_id, bypass_cache=True)
+
+
 def is_nse_fo_trading_day_via_fyers(api_key: str | None = None) -> tuple[bool, str]:
     """
     Return (is_trading_day, reason) using the Fyers market_status REST API.
@@ -393,8 +409,7 @@ def _call_fyers_market_status(api_key: str | None = None) -> tuple[bool, str]:
         return False, "OPENALGO_API_KEY not set — cannot look up broker token"
 
     try:
-        from database.auth_db import get_auth_token_broker
-        access_token, broker = get_auth_token_broker(api_key)
+        access_token = read_broker_token(api_key)
         if not access_token:
             return False, "No Fyers auth token in local OpenAlgo DB — broker login required for today"
     except Exception as e:

@@ -104,6 +104,7 @@ Press Ctrl+C to stop all bots gracefully.
 import os
 import sys
 import argparse
+import base64
 import subprocess
 import signal
 import time
@@ -120,7 +121,11 @@ sys.path.insert(0, str(Path(__file__).parent.parent))
 # Load Env
 load_dotenv()
 
-from live_trading.api_utils import is_market_holiday, is_nse_fo_trading_day_via_fyers
+from live_trading.api_utils import (
+    is_market_holiday,
+    is_nse_fo_trading_day_via_fyers,
+    read_broker_token,
+)
 
 # Setup logging
 logging.basicConfig(
@@ -984,7 +989,8 @@ BOTS = [
 
 # ── Timing constants ─────────────────────────────────────────────────────────
 _EARLIEST_TRY   = dt_time(7, 0)    # sanity floor — don't even probe before this (stray overnight reboot)
-_FALLBACK_START = dt_time(8, 50)   # unconditional start ceiling — old fixed-time behavior, unchanged
+_FALLBACK_START = dt_time(8, 50)   # start ceiling when token freshness can't be determined
+_TOKEN_ALERT    = dt_time(8, 57)   # alert once if still no fresh token by now
 _SESSION_END    = dt_time(15, 40)  # stops bots and exits at 15:40 (NSE CAS close)
 
 
@@ -1016,6 +1022,10 @@ class BotLauncher:
         # fyers_cs instance, same launcher shape) flooded the log tearing down/rebuilding
         # the broker WS adapter every cycle from EOD to 15:30 (2026-07-21/22 incident).
         self._eod_exited_today: dict[str, str] = {}
+        # Date the session was last confirmed open. Until then today, a stale
+        # broker token keeps the launcher waiting; afterwards it never stops bots.
+        self._session_confirmed_on = None
+        self._token_alert_sent_on = None
 
     def _check_lock(self):
         """Prevent multiple launcher instances"""
@@ -1324,12 +1334,16 @@ class BotLauncher:
         self.start_bot(config)
         self.send_telegram(f"🚀 *{bot_name}* started via dashboard.")
 
-    def _token_ready(self) -> bool:
-        """Cheap, side-effect-free readiness probe against this instance's own
-        OpenAlgo auth_db (populated by manual login or broker_token_service's
-        daily push — see CLAUDE.md "Broker Token Boundaries"). Never raises.
-        Lets the launcher start as soon as the broker token is actually
-        available instead of waiting for the fixed _FALLBACK_START ceiling.
+    def _token_state(self) -> str:
+        """Cheap, side-effect-free probe of this instance's own OpenAlgo auth_db
+        (populated by manual login or broker_token_service's daily push — see
+        CLAUDE.md "Broker Token Boundaries"). Never raises. Returns:
+
+          "fresh"   — a token is stored and its expiry is in the future.
+          "stale"   — no usable token (missing, revoked, or expired). Fyers
+                      tokens expire 06:00 daily, so before today's login the
+                      stored token is yesterday's.
+          "unknown" — the lookup failed or the expiry can't be read.
 
         Deliberately does NOT reuse is_nse_fo_trading_day_via_fyers() as the
         probe — that function caches its result per calendar date, so probing
@@ -1337,11 +1351,24 @@ class BotLauncher:
         "no token" verdict for the rest of the trading day.
         """
         try:
-            from database.auth_db import get_auth_token_broker
-            access_token, _broker = get_auth_token_broker(self.api_key)
-            return bool(access_token)
+            token = read_broker_token(self.api_key)
+            if not token:
+                return "stale"
+            payload = token.rsplit(":", 1)[-1].split(".")[1]
+            payload += "=" * (-len(payload) % 4)
+            expiry = float(json.loads(base64.urlsafe_b64decode(payload))["exp"])
         except Exception:
-            return False
+            return "unknown"
+        return "fresh" if expiry > time.time() + 60 else "stale"
+
+    def _alert_token_wait(self, now):
+        """Warn once a day if the market is about to open without a fresh token."""
+        if now.time() < _TOKEN_ALERT or self._token_alert_sent_on == now.date():
+            return
+        self._token_alert_sent_on = now.date()
+        message = "No fresh broker token. Bots will start once the broker login succeeds."
+        logger.warning(f"⚠️  {message}")
+        self.send_telegram(f"⚠️ *Launcher waiting*\n{message}")
 
     def is_trading_hours(self):
         """Check if current time is within the trading window on a weekday and not a holiday.
@@ -1354,10 +1381,12 @@ class BotLauncher:
         fixed on 2026-08-12.
 
         Session start is no longer a flat 08:50 wait — bots start as soon as
-        the broker token is confirmed ready (typically within minutes of Mac
+        a fresh broker token is confirmed (typically within minutes of Mac
         login, since broker_token_service's headless login also fires on
-        RunAtLoad), falling back to the old unconditional 08:50 start if the
-        token still isn't ready by then, so the worst case never regresses.
+        RunAtLoad). A missing or expired token keeps the launcher waiting for
+        as long as it takes: asking Fyers with it returns 401, which used to be
+        read as a market holiday. Only when freshness can't be determined does
+        the 08:50 fallback start apply.
 
         Evaluation order (most reliable → least reliable):
           1. Weekend check          — pure wall-clock, no API.
@@ -1366,9 +1395,9 @@ class BotLauncher:
           3. Session-end check      — pure wall-clock, no API.
              Checked BEFORE the holiday API so that the clean 15:40 exit fires
              regardless of whether fyers_token_service is reachable.
-          4. Token-readiness gate   — before the 08:50 fallback ceiling, stay
-             closed until the local auth_db actually has a token. At/after
-             08:50, proceeds unconditionally (old fixed-time behavior).
+          4. Token-freshness gate   — until the session has been confirmed open
+             today, stay closed while the stored token is missing or expired.
+             If freshness is unknown, stay closed only before 08:50.
           5. Holiday check          — Fyers market_status API (primary),
              OpenAlgo API fallback (secondary).
           6. Market Pulse override  — if the holiday API fires during expected
@@ -1397,13 +1426,17 @@ class BotLauncher:
         if current_time > _SESSION_END:
             return False, "After Market Close (Stopped at 15:40)"
 
-        # 4. Token-readiness gate — before the fallback ceiling, wait for a
-        #    confirmed token rather than a fixed clock time. At/after the
-        #    ceiling, fall through unconditionally (old behavior, unchanged).
-        if current_time < _FALLBACK_START and not self._token_ready():
-            return False, "Before Market Open (waiting for broker token)"
+        # 4. Token-freshness gate — skipped once the session has been confirmed
+        #    open today, so a mid-session logout never stops running bots.
+        if self._session_confirmed_on != now.date():
+            token_state = self._token_state()
+            if token_state == "stale":
+                self._alert_token_wait(now)
+                return False, "Before Market Open (waiting for a fresh broker token)"
+            if token_state == "unknown" and current_time < _FALLBACK_START:
+                return False, "Before Market Open (waiting for broker token)"
 
-        # 5. Holiday check — token confirmed available (or fallback ceiling reached).
+        # 5. Holiday check — token fresh (or fallback ceiling reached).
         is_trading, reason = is_nse_fo_trading_day_via_fyers(self.api_key)
         if not is_trading:
             if "not configured" in reason or "not set" in reason:
@@ -1419,9 +1452,11 @@ class BotLauncher:
                         f"⚠️  Fyers API says holiday ({reason}) but live ticks are "
                         "flowing — overriding to OPEN. Check if today is a real holiday."
                     )
+                    self._session_confirmed_on = now.date()
                     return True, "Trading Session Active (Pulse override — Fyers API may be stale)"
                 return False, f"Market Holiday ({reason})"
 
+        self._session_confirmed_on = now.date()
         return True, "Trading Session Active"
 
     def _pulse_override_cached(self) -> bool:
