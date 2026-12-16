@@ -547,7 +547,13 @@ class FyersWebSocketAdapter(BaseBrokerWebSocketAdapter):
             return {"status": "error", "message": f"Unsubscription failed: {str(e)}"}
 
     def _enqueue_hsm_subscribe(
-        self, data_type: str, exchange: str, symbol: str, callback, mode: int
+        self,
+        data_type: str,
+        exchange: str,
+        symbol: str,
+        callback,
+        mode: int,
+        attempt: int = 0,
     ) -> None:
         """Queue a single HSM subscribe and arm the batch flush timer."""
         with self._hsm_batch_lock:
@@ -558,6 +564,7 @@ class FyersWebSocketAdapter(BaseBrokerWebSocketAdapter):
                     "symbol": symbol,
                     "callback": callback,
                     "mode": mode,
+                    "attempt": attempt,
                 }
             )
             if self._hsm_batch_timer is None:
@@ -619,6 +626,46 @@ class FyersWebSocketAdapter(BaseBrokerWebSocketAdapter):
             if forget:
                 forget(exchange, actual_symbol)
 
+    def _still_subscribed(self, exchange: str, symbol: str) -> bool:
+        prefix = f"{exchange}:{symbol}:"
+        return any(k.startswith(prefix) for k in list(self.subscriptions))
+
+    def _retry_hsm_items(self, items: list[dict], reason: str) -> None:
+        """Re-queue failed batch items after a back-off (skips unsubscribed ones)."""
+        by_attempt: dict[int, list[dict]] = {}
+        for it in items:
+            if not self._still_subscribed(it["exchange"], it["symbol"]):
+                continue
+            by_attempt.setdefault(it.get("attempt", 0), []).append(it)
+        for attempt, group in by_attempt.items():
+            if attempt >= len(self.HSM_RETRY_DELAYS_SEC):
+                self.logger.error(
+                    f"HSM subscribe giving up after {attempt} retries ({reason}); "
+                    f"no ticks for: {[g['exchange'] + ':' + g['symbol'] for g in group]}"
+                )
+                continue
+            delay = self.HSM_RETRY_DELAYS_SEC[attempt]
+            self.logger.warning(
+                f"HSM subscribe failed ({reason}) for {len(group)} symbol(s) - "
+                f"retry {attempt + 1}/{len(self.HSM_RETRY_DELAYS_SEC)} in {delay:.0f}s"
+            )
+
+            def _requeue(group=group, attempt=attempt):
+                for it in group:
+                    if self._still_subscribed(it["exchange"], it["symbol"]):
+                        self._enqueue_hsm_subscribe(
+                            it["data_type"],
+                            it["exchange"],
+                            it["symbol"],
+                            it["callback"],
+                            it["mode"],
+                            attempt + 1,
+                        )
+
+            t = threading.Timer(delay, _requeue)
+            t.daemon = True
+            t.start()
+
     def _flush_hsm_batch(self) -> None:
         """
         Drain the batched subscribe queue and dispatch one
@@ -648,7 +695,7 @@ class FyersWebSocketAdapter(BaseBrokerWebSocketAdapter):
 
             if not self.fyers_adapter or not self.connected:
                 self.logger.warning(
-                    f"Dropping batch of {len(pending)} HSM subscribes - adapter not connected"
+                    f"Deferring batch of {len(pending)} HSM subscribes - adapter not connected"
                 )
                 self._retry_hsm_items(pending, "adapter not connected")
                 return
@@ -696,12 +743,16 @@ class FyersWebSocketAdapter(BaseBrokerWebSocketAdapter):
                     if data_type == "DepthUpdate":
                         ok = self.fyers_adapter.subscribe_depth(symbol_info, _dispatch)
                     else:
-                        self.fyers_adapter.subscribe_quote(symbol_info, _dispatch)
-                    self.logger.debug(
-                        f"Flushed HSM batch: {len(symbol_info)} symbols ({data_type})"
-                    )
-                except Exception:
+                        ok = self.fyers_adapter.subscribe_quote(symbol_info, _dispatch)
+                    if ok is False:
+                        self._retry_hsm_items(list(items.values()), "token lookup failed")
+                    else:
+                        self.logger.debug(
+                            f"Flushed HSM batch: {len(symbol_info)} symbols ({data_type})"
+                        )
+                except Exception as e:
                     self.logger.exception(f"HSM batch subscribe failed for {data_type}")
+                    self._retry_hsm_items(list(items.values()), str(e))
         except Exception:
             self.logger.exception("Error in _flush_hsm_batch")
 
