@@ -179,3 +179,4 @@ jeepney==0.9.0; sys_platform == "linux"
 SecretStorage==3.5.0; sys_platform == "linux"
 streamlit>=1.57.0
 watchdog>=6.0.0
+pandas-ta-classic>=0.9.0

@@ -188,3 +188,4 @@ gunicorn>=25.0,<26
 eventlet==0.41.2
 streamlit>=1.57.0
 watchdog>=6.0.0
+pandas-ta-classic>=0.9.0

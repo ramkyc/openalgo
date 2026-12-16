@@ -185,6 +185,7 @@ dependencies = [
   "keyring==25.7.0",
   "streamlit>=1.57.0",
   "watchdog>=6.0.0",
+  "pandas-ta-classic>=0.9.0",
 ]
 
 [tool.uv]
