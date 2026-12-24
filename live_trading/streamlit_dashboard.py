@@ -2911,10 +2911,26 @@ _CSF_FLEET = [
      "SELECT COUNT(DISTINCT date) n, MIN(date) d0 FROM baskets",
      "SELECT COUNT(*) n, SUM(net_rs) net FROM baskets WHERE status='CLOSED'",
      "review ~2026-10-20"),
+    ("Iron Fly Positional TP", "nifty_iron_fly_positional_tp", "NIFTY",
+     "SELECT COUNT(DISTINCT trade_date) n, MIN(trade_date) d0 FROM trades",
+     "SELECT COUNT(*) n, SUM(net_pnl) net FROM trades WHERE status='CLOSED'",
+     "paper 27 lots · decide by 2026-12-31"),
+    ("NIFTY BTST Option Buying", "nifty_btst_option_buying", "NIFTY",
+     "SELECT COUNT(*) n, MIN(date) d0 FROM days",
+     "SELECT COUNT(*) n, SUM(net_pnl) net FROM trades WHERE status='CLOSED'",
+     "PAPER until flag flipped · 1 lot per side · BTST"),
+    ("BANKNIFTY BTST Breakout", "banknifty_btst_breakout", "BANKNIFTY",
+     "SELECT COUNT(*) n, MIN(date) d0 FROM days",
+     "SELECT COUNT(*) n, SUM(net_pnl) net FROM trades WHERE status='CLOSED'",
+     "PAPER until flag flipped · 1 lot per side · review after 3 months"),
     ("Expiry Straddle Sell", "expiry_straddle_sell_paper", "NIFTY/BN/SENSEX",
      "SELECT COUNT(DISTINCT date) n, MIN(date) d0 FROM days",
      "SELECT COUNT(*) n, SUM(pnl_quote_net_rs) net FROM days WHERE entry_ts IS NOT NULL AND exit_kind IS NOT NULL",
      "review after ≥10 expiry days · 09:16 only"),
+    ("Straddle + Wing (weekly)", "nifty_straddle_wing_paper", "NIFTY",
+     "SELECT COUNT(DISTINCT week_id) n, MIN(start_day) d0 FROM weeks",
+     "SELECT COUNT(*) n, SUM(net_pnl) net FROM weeks WHERE status='DONE'",
+     "data-gathering · ≥26 completed weeks · 10 lots"),
     ("BN ATM Carry Sell", "banknifty_atm_carry_sell_paper", "BANKNIFTY",
      "SELECT COUNT(DISTINCT date) n, MIN(date) d0 FROM days",
      "SELECT COUNT(*) n, SUM(net_pnl) net FROM cycles WHERE status='CLOSED'",
@@ -12775,6 +12791,53 @@ def render_expiry_straddle_sell_panel(ltps: dict):
             render_bot_log_tab(SPIKE_FADE_LOGS / f"{BOT}.log", key=f"log_{BOT}")
 
 
+def render_straddle_wing_panel(ltps: dict):
+    """cs_fyers paper: NIFTY weekly short ATM straddle (day one 09:20) + one 0.25x-triggered threatened-side wing."""
+    import pandas as _pd
+    BOT = "nifty_straddle_wing_paper"
+    st.markdown("## 🤖 NIFTY Straddle + Triggered Wing (paper)")
+    st.caption("Sell ATM straddle 09:20 on day one of the expiry week (10 lots) · hold to 15:15 expiry · buy ONE break-even wing on the "
+               "threatened side once the straddle is down 0.25x its premium · PAPER ONLY, no order layer. Risk reduction held in "
+               "walk-forward, profit did not: this run is evidence-gathering (spec SPEC_nifty_straddle_wing_paper.md).")
+    state = _load(SPIKE_FADE_LOGS / f"{BOT}_state.json") or {}
+    tab_today, tab_stats, tab_logs = st.tabs(["📊 This week", "📒 Journal & stats", "📜 Logs"], on_change="rerun")
+    if tab_today.open:
+        with tab_today:
+            c = st.columns(3)
+            c[0].metric("Phase", state.get("phase", "?")); c[1].metric("Trade date", state.get("trade_date", "?"))
+            c[2].metric("Heartbeat", str(state.get("heartbeat_at", "—"))[:19])
+            w = state.get("week")
+            if w:
+                keys = ["week_id", "status", "K", "P", "Ku", "Kl", "dte", "spot", "vix", "entry_ts", "exit_reason", "net_pnl", "straddle_alone_net"]
+                st.dataframe(_pd.DataFrame([{k: w.get(k) for k in keys} | {"wing": (w.get("wing") or {}).get("status")}]),
+                             hide_index=True, width="stretch")
+            else:
+                st.caption("No active week.")
+            ev = _paper_db(BOT, "SELECT * FROM events ORDER BY rowid DESC LIMIT 15")
+            if ev:
+                st.markdown("**Recent events**"); st.dataframe(_pd.DataFrame(ev), hide_index=True, width="stretch")
+    if tab_stats.open:
+        with tab_stats:
+            df = _pd.DataFrame(_paper_db(BOT, "SELECT * FROM weeks WHERE status='DONE'"))
+            if not df.empty:
+                df["date"] = df["expiry"]
+                df["wing_status"] = df["wing_status"].fillna("NONE")
+            _journal_view(df, BOT, net="net_pnl", gross="gross_pnl",
+                          groups=[("exit_reason", "By exit reason"), ("wing_status", "By wing outcome"), ("threat_side", "By threatened side")],
+                          log_cols=["week_id", "start_day", "K", "P", "Ku", "Kl", "dte", "spot", "vix", "trigger_ts", "trigger_loss",
+                                    "threat_side", "wing_status", "straddle_gross", "wing_gross", "gross_pnl", "costs", "net_pnl",
+                                    "straddle_alone_net", "exit_reason"],
+                          net_note="Net = bid/ask(book) fills minus modelled costs. `straddle_alone_net` is the same shorts without the wing: "
+                                   "wing value = net_pnl - straddle_alone_net. Per-leg rows are in the `trades` table.")
+            legs = _paper_db(BOT, "SELECT * FROM trades ORDER BY id DESC LIMIT 60")
+            if legs:
+                with st.expander("Per-leg trades (latest 60)"):
+                    st.dataframe(_pd.DataFrame(legs), hide_index=True, width="stretch")
+    if tab_logs.open:
+        with tab_logs:
+            render_bot_log_tab(SPIKE_FADE_LOGS / f"{BOT}.log", key=f"log_{BOT}")
+
+
 def render_banknifty_atm_carry_sell_panel(ltps: dict):
     """cs_fyers paper: BANKNIFTY monthly ATM CE/PE short, 0.5x target / 2x stop, carried to expiry (R1-noadd frozen spec)."""
     import pandas as _pd
@@ -13311,6 +13374,258 @@ def render_crk_banknifty_bb_panel(ltps: dict):
             render_bot_log_tab(CRK_LOGS / "banknifty_bb.log", key="log_crk_bnf_bb")
 
 
+
+
+def _btst_status(state: dict) -> str:
+    """One plain sentence: what the BTST bot is doing now."""
+    if not state:
+        return ("**Not started.** The bot has never run, so nothing is waiting to trade. "
+                "It starts with the next cs_fyers launcher start.")
+    legs = state.get("legs") or []
+    held = [l for l in legs if l.get("status") == "OPEN"]
+    resting = [l for l in legs if l.get("status") == "RESTING"]
+    name = lambda l: f"{l.get('side')} {l.get('strike')}"
+    holding = ", ".join(f"{name(l)} bought at {l.get('entry_price') or 0:.2f}" for l in held)
+    day, phase = state.get("date"), state.get("phase")
+    if phase == "KILLED":
+        return "**Stopped by the kill switch.** No new entries."
+    if phase == "DONE_FOR_TODAY" or day != datetime.now().date().isoformat():
+        if held:
+            return f"**Holding overnight:** {holding}. Sells at 09:25 on the next trading day."
+        marked = state.get("marked") or {}
+        why = f" Skipped: {marked.get('reason')}." if marked.get("status") == "SKIPPED" else ""
+        return f"**Not running.** Last ran {day}; nothing open.{why}"
+    if resting:
+        waits = ", ".join(f"{name(l)} to reach {l.get('trigger') or 0:.2f}" for l in resting)
+        extra = f" Also holding {holding}." if held else ""
+        return f"**Waiting to enter:** {waits}.{extra}"
+    if held:
+        return f"**In a trade:** {holding}."
+    if not state.get("marked"):
+        return "**Waiting for 09:20** to pick the strikes."
+    return "**Nothing waiting and nothing open** today."
+
+
+def render_nifty_btst_option_buying_panel(ltps: dict):
+    """cs_fyers bot nifty_btst_option_buying (real-money code, PAPER until the flag is flipped)."""
+    import pandas as _pd
+    BOT = "nifty_btst_option_buying"
+    state = _load(SPIKE_FADE_LOGS / f"{BOT}_state.json") or {}
+    mode = str(state.get("mode") or "PAPER").upper()
+    st.markdown(f"## 🤖 NIFTY BTST Option Buying ({'LIVE' if mode == 'LIVE' else 'paper'})")
+    st.caption("NIFTY weekly · 09:20 buy stops at 1.5× the CE and PE priced nearest ₹62.5 · 50% stop · sell next trading "
+               "day 09:25 · 1 lot per side · PAPER until PAPER_MODE_NIFTY_BTST_OPTION_BUYING=false is set in cs_fyers/.env")
+    st.info(_btst_status(state))
+    tab_today, tab_strat, tab_stats, tab_research, tab_logs = st.tabs(
+        ["📊 Today", "🗺️ Strategy", "📒 Journal & stats", "📖 Research Findings", "📜 Logs"], on_change="rerun")
+    if tab_today.open:
+        with tab_today:
+            age = None
+            try:
+                age = (datetime.now() - datetime.fromisoformat(state.get("heartbeat_at", ""))).total_seconds()
+            except Exception:
+                pass
+            c = st.columns(4)
+            c[0].metric("Mode", mode)
+            c[1].metric("Phase", state.get("phase", "—"))
+            c[2].metric("Trade date", state.get("date", "—"))
+            c[3].metric("Heartbeat", f"{int(age)}s ago" if age is not None else "—")
+            if age is not None and age > 300 and state.get("phase") == "RUNNING":
+                st.error("Heartbeat is stale while phase=RUNNING — check the bot process.")
+            if (SPIKE_FADE_LOGS / f"{BOT}.HALT").exists():
+                st.error(f"HALT file present (logs/{BOT}.HALT) — no new entries until it is deleted.")
+            if (SPIKE_FADE_LOGS / f"{BOT}.KILL").exists():
+                st.warning(f"KILL file present (logs/{BOT}.KILL) — no entries; own legs are sold.")
+            marked = state.get("marked") or {}
+            if marked.get("status") == "SKIPPED":
+                st.info(f"No entry on {state.get('date')}: {marked.get('reason')}")
+            elif marked:
+                st.caption(" · ".join(f"{k} {marked[k]['strike']} marked {marked[k]['mark']:.2f}"
+                                      for k in ("CE", "PE") if k in marked))
+            st.markdown("**Legs**")
+            legs = [{"date": l.get("date"), "side": l.get("side"), "strike": l.get("strike"),
+                     "expiry": l.get("expiry"), "mode": "paper" if l.get("paper") else "LIVE",
+                     "status": l.get("status"), "buy stop": l.get("trigger"), "entry": l.get("entry_price"),
+                     "ltp": l.get("ltp"), "exit": l.get("exit_price"), "reason": l.get("exit_reason"),
+                     "open P&L ₹": l.get("mtm") if l.get("status") == "OPEN" else None}
+                    for l in state.get("legs") or []]
+            if legs:
+                st.dataframe(_pd.DataFrame(legs), hide_index=True, width="stretch")
+            else:
+                st.caption("No legs.")
+            days = _paper_db(BOT, "SELECT date, paper, status, entries, realized_net, open_mtm, daily_mtm, note "
+                                  "FROM days ORDER BY date DESC LIMIT 10")
+            if days:
+                st.markdown("**Recent days**")
+                st.dataframe(_pd.DataFrame(days), hide_index=True, width="stretch")
+    if tab_strat.open:
+        with tab_strat:
+            st.markdown("""
+| Time | Rule |
+|---|---|
+| 09:15 | carried position: today's sell stop at 50% of its entry; already below it → sell at market |
+| 09:20 | mark the CE and PE whose 09:19 close is closest to ₹62.5 (₹50–₹75), else skip the day |
+| 09:20–15:29 | buy stop at 1.5 × the mark on each side, independent, one entry each |
+| on a fill | sell stop at 50% of the fill price; no target, no re-entry |
+| next trading day 09:25 | cancel the stop, sell at market |
+
+Nearest weekly expiry strictly after today, 1 lot, NRML. `logs/nifty_btst_option_buying.KILL` cancels the buy stops
+and sells the bot's own legs. Capital: keep about ₹1 lakh per lot (backtest drawdown ₹52,000).
+""")
+    if tab_stats.open:
+        with tab_stats:
+            rows = _paper_db(BOT, "SELECT * FROM trades WHERE status='CLOSED' ORDER BY exit_ts")
+            if not rows:
+                st.info("No closed trades yet.")
+            else:
+                d = _pd.DataFrame(rows)
+                pick = st.radio("Mode", ["Paper", "Live"], horizontal=True, key=f"{BOT}_mode",
+                                index=1 if mode == "LIVE" else 0)
+                d = d[d["paper"] == (1 if pick == "Paper" else 0)].copy()
+                if d.empty:
+                    st.info(f"No closed {pick.lower()} trades yet.")
+                else:
+                    eq = d.groupby("exit_day")["net_pnl"].sum().sort_index().cumsum()
+                    k = st.columns(5)
+                    k[0].metric("Closed trades", len(d))
+                    k[1].metric("Net P&L ₹", f"{d['net_pnl'].sum():+,.0f}")
+                    k[2].metric("Win rate", f"{(d['net_pnl'] > 0).mean():.0%}")
+                    k[3].metric("Max drawdown ₹", f"{(eq - eq.cummax().clip(lower=0)).min():,.0f}")
+                    m = d.dropna(subset=["ref_net"])
+                    k[4].metric("Actual − model ₹", f"{(m['net_pnl'] - m['ref_net']).sum():+,.0f}" if len(m) else "—",
+                                help="Net P&L minus what the backtest's fill rules give for the same trades")
+                    st.markdown("**Cumulative net ₹ by exit day**")
+                    st.line_chart(eq)
+                    d["weekday"] = _pd.to_datetime(d["date"]).dt.day_name()
+                    for title, col in (("By exit reason", "exit_reason"), ("By side", "side"),
+                                       ("By days to expiry", "dte"), ("By entry weekday", "weekday")):
+                        st.markdown(f"**{title}**")
+                        st.dataframe(d.groupby(col)["net_pnl"].agg(["size", "sum", "mean"]).round(0).reset_index(),
+                                     hide_index=True, width="stretch")
+                    st.markdown("**Trades**")
+                    st.dataframe(d.sort_values("exit_ts", ascending=False), hide_index=True, width="stretch")
+                    st.download_button("CSV", d.to_csv(index=False), f"{BOT}_trades.csv", "text/csv", key=f"{BOT}_csv")
+    if tab_research.open:
+        with tab_research:
+            path = Path.home() / "Developer" / "research" / "studies" / BOT / "results_summary.md"
+            if path.exists():
+                st.markdown(path.read_text(encoding="utf-8"))
+            else:
+                st.warning(f"Research file not found: {path}")
+    if tab_logs.open:
+        with tab_logs:
+            render_bot_log_tab(SPIKE_FADE_LOGS / f"{BOT}.log")
+
+
+def render_banknifty_btst_breakout_panel(ltps: dict):
+    """cs_fyers bot banknifty_btst_breakout (real-money code, PAPER until the flag is flipped)."""
+    import pandas as _pd
+    BOT = "banknifty_btst_breakout"
+    state = _load(SPIKE_FADE_LOGS / f"{BOT}_state.json") or {}
+    mode = str(state.get("mode") or "PAPER").upper()
+    st.markdown(f"## 🤖 BANKNIFTY BTST Breakout ({'LIVE' if mode == 'LIVE' else 'paper'})")
+    st.caption("BANKNIFTY monthly · 09:20 buy stops at 1.25× the CE and PE priced nearest 0.318× the ATM straddle · 50% stop · sell next trading "
+               "day 09:25 · 1 lot per side · PAPER until PAPER_MODE_BANKNIFTY_BTST_BREAKOUT=false is set in cs_fyers/.env")
+    st.info(_btst_status(state))
+    tab_today, tab_strat, tab_stats, tab_research, tab_logs = st.tabs(
+        ["📊 Today", "🗺️ Strategy", "📒 Journal & stats", "📖 Research Findings", "📜 Logs"], on_change="rerun")
+    if tab_today.open:
+        with tab_today:
+            age = None
+            try:
+                age = (datetime.now() - datetime.fromisoformat(state.get("heartbeat_at", ""))).total_seconds()
+            except Exception:
+                pass
+            c = st.columns(4)
+            c[0].metric("Mode", mode)
+            c[1].metric("Phase", state.get("phase", "—"))
+            c[2].metric("Trade date", state.get("date", "—"))
+            c[3].metric("Heartbeat", f"{int(age)}s ago" if age is not None else "—")
+            if age is not None and age > 300 and state.get("phase") == "RUNNING":
+                st.error("Heartbeat is stale while phase=RUNNING — check the bot process.")
+            if (SPIKE_FADE_LOGS / f"{BOT}.HALT").exists():
+                st.error(f"HALT file present (logs/{BOT}.HALT) — no new entries until it is deleted.")
+            if (SPIKE_FADE_LOGS / f"{BOT}.KILL").exists():
+                st.warning(f"KILL file present (logs/{BOT}.KILL) — no entries; own legs are sold.")
+            marked = state.get("marked") or {}
+            if marked.get("status") == "SKIPPED":
+                st.info(f"No entry on {state.get('date')}: {marked.get('reason')}")
+            elif marked:
+                st.caption(" · ".join(f"{k} {marked[k]['strike']} marked {marked[k]['mark']:.2f}"
+                                      for k in ("CE", "PE") if k in marked))
+            st.markdown("**Legs**")
+            legs = [{"date": l.get("date"), "side": l.get("side"), "strike": l.get("strike"),
+                     "expiry": l.get("expiry"), "mode": "paper" if l.get("paper") else "LIVE",
+                     "status": l.get("status"), "buy stop": l.get("trigger"), "entry": l.get("entry_price"),
+                     "ltp": l.get("ltp"), "exit": l.get("exit_price"), "reason": l.get("exit_reason"),
+                     "open P&L ₹": l.get("mtm") if l.get("status") == "OPEN" else None}
+                    for l in state.get("legs") or []]
+            if legs:
+                st.dataframe(_pd.DataFrame(legs), hide_index=True, width="stretch")
+            else:
+                st.caption("No legs.")
+            days = _paper_db(BOT, "SELECT date, paper, status, entries, realized_net, open_mtm, daily_mtm, note "
+                                  "FROM days ORDER BY date DESC LIMIT 10")
+            if days:
+                st.markdown("**Recent days**")
+                st.dataframe(_pd.DataFrame(days), hide_index=True, width="stretch")
+    if tab_strat.open:
+        with tab_strat:
+            st.markdown("""
+| Time | Rule |
+|---|---|
+| 09:15 | carried position: today's sell stop at 50% of its entry; already below it → sell at market |
+| 09:20 | S = ATM CE + PE at 09:19; mark the CE and PE closest to 0.318 × S (within 0.8×–1.2× of that), else skip the day |
+| 09:20–15:29 | buy stop at 1.25 × the mark on each side, independent, one entry each |
+| on a fill | sell stop at 50% of the fill price; no target, no re-entry |
+| next trading day 09:25 | cancel the stop, sell at market |
+
+Nearest monthly expiry strictly after today, 1 lot, NRML. `logs/banknifty_btst_breakout.KILL` cancels the buy stops
+and sells the bot's own legs. Capital: ₹2 lakh per lot (backtest drawdown ₹1.34 lakh). Review after 3 months, or if paper drawdown passes ₹80,000.
+""")
+    if tab_stats.open:
+        with tab_stats:
+            rows = _paper_db(BOT, "SELECT * FROM trades WHERE status='CLOSED' ORDER BY exit_ts")
+            if not rows:
+                st.info("No closed trades yet.")
+            else:
+                d = _pd.DataFrame(rows)
+                pick = st.radio("Mode", ["Paper", "Live"], horizontal=True, key=f"{BOT}_mode",
+                                index=1 if mode == "LIVE" else 0)
+                d = d[d["paper"] == (1 if pick == "Paper" else 0)].copy()
+                if d.empty:
+                    st.info(f"No closed {pick.lower()} trades yet.")
+                else:
+                    eq = d.groupby("exit_day")["net_pnl"].sum().sort_index().cumsum()
+                    k = st.columns(5)
+                    k[0].metric("Closed trades", len(d))
+                    k[1].metric("Net P&L ₹", f"{d['net_pnl'].sum():+,.0f}")
+                    k[2].metric("Win rate", f"{(d['net_pnl'] > 0).mean():.0%}")
+                    k[3].metric("Max drawdown ₹", f"{(eq - eq.cummax().clip(lower=0)).min():,.0f}")
+                    m = d.dropna(subset=["ref_net"])
+                    k[4].metric("Actual − model ₹", f"{(m['net_pnl'] - m['ref_net']).sum():+,.0f}" if len(m) else "—",
+                                help="Net P&L minus what the backtest's fill rules give for the same trades")
+                    st.markdown("**Cumulative net ₹ by exit day**")
+                    st.line_chart(eq)
+                    d["weekday"] = _pd.to_datetime(d["date"]).dt.day_name()
+                    for title, col in (("By exit reason", "exit_reason"), ("By side", "side"),
+                                       ("By days to expiry", "dte"), ("By entry weekday", "weekday")):
+                        st.markdown(f"**{title}**")
+                        st.dataframe(d.groupby(col)["net_pnl"].agg(["size", "sum", "mean"]).round(0).reset_index(),
+                                     hide_index=True, width="stretch")
+                    st.markdown("**Trades**")
+                    st.dataframe(d.sort_values("exit_ts", ascending=False), hide_index=True, width="stretch")
+                    st.download_button("CSV", d.to_csv(index=False), f"{BOT}_trades.csv", "text/csv", key=f"{BOT}_csv")
+    if tab_research.open:
+        with tab_research:
+            path = Path.home() / "Developer" / "research" / "studies" / "pattern_discovery_scan" / "results_summary_breakout.md"
+            if path.exists():
+                st.markdown(path.read_text(encoding="utf-8"))
+            else:
+                st.warning(f"Research file not found: {path}")
+    if tab_logs.open:
+        with tab_logs:
+            render_bot_log_tab(SPIKE_FADE_LOGS / f"{BOT}.log")
 
 
 def render_time_value_sell_panel(ltps: dict):
@@ -13851,6 +14166,112 @@ def _paper_state_strip_ema(bot: str) -> None:
     c4.metric("Open position", state.get("open") or "flat")
     if age is not None and age > 300 and state.get("phase") == "RUNNING":
         st.error("Heartbeat is stale while phase=RUNNING — check the bot process.")
+
+
+def render_iron_fly_pos_tp_panel(ltps: dict):
+    """cs_fyers bot nifty_iron_fly_positional_tp (direct Fyers client, fyers-sumana token service; paper-first)."""
+    import pandas as _pd
+    BOT = "nifty_iron_fly_positional_tp"
+    state = _load(SPIKE_FADE_LOGS / f"{BOT}_state.json") or {}
+    st.markdown("## 🤖 Iron Fly Positional TP")
+    st.caption(
+        "NIFTY short iron fly ATM ±100 · 27 lots NRML (1,755 qty, freeze 1,800) · week-open 09:16 entry · exit all legs when "
+        "credit-to-close falls ₹10/share, re-enter (same day <14:45, else next morning) · no SL · forced exit 15:15 expiry day · "
+        "cs_fyers direct Fyers client (fyers-sumana) · PAPER until PAPER_MODE_NIFTY_IRON_FLY_POSITIONAL_TP=false · "
+        "backtest (30 lots, Fyers costs): +73L, Sharpe 2.2, maxDD −5%, OOS +17.5L; 2026 weak")
+    tab_today, tab_strat, tab_stats, tab_research, tab_logs = st.tabs(
+        ["📊 Today", "🗺️ Strategy", "📒 Journal & stats", "📖 Research Findings", "📜 Logs"], on_change="rerun")
+    if tab_today.open:
+        with tab_today:
+            if not state:
+                st.warning("No state file yet — the bot has not run in the cs_fyers launcher.")
+            age = None
+            try:
+                age = (datetime.now() - datetime.fromisoformat(state.get("heartbeat", ""))).total_seconds()
+            except Exception:
+                pass
+            c = st.columns(4)
+            c[0].metric("Mode", state.get("mode", "?"))
+            c[1].metric("Phase", state.get("phase", "?"))
+            c[2].metric("Week expiry", (state.get("week") or {}).get("expiry", "—"))
+            c[3].metric("Heartbeat", f"{int(age)}s ago" if age is not None else "—")
+            pos = state.get("position")
+            if pos and pos.get("status") == "OPEN":
+                m = st.columns(4)
+                m[0].metric("ATM strike", pos.get("strike"))
+                m[1].metric("Entry credit /sh", f"{pos.get('entry_credit', 0):.2f}")
+                m[2].metric("Cost now / TP at", f"{pos.get('last_cost', 0):.2f} / ≤ {pos.get('tp_level', 0):.2f}")
+                m[3].metric("MTM ₹", f"{pos.get('mtm', 0):+,.0f}")
+            elif pos:
+                st.error(f"Position status {pos.get('status')} — check by hand.")
+            else:
+                st.info("Flat.")
+            if (SPIKE_FADE_LOGS / f"{BOT}.HALT").exists():
+                st.error("HALT file present — no new entries until it is deleted.")
+            tr = _paper_db(BOT, "SELECT id, trade_date, mode, status, cycle_no, reentry, strike, entry_time, exit_time, "
+                                "signal_credit, entry_credit, exit_cost, exit_reason, gross_pnl, costs, net_pnl, current_mtm "
+                                "FROM trades ORDER BY id DESC LIMIT 20")
+            st.markdown("**Latest trades**")
+            st.dataframe(_pd.DataFrame(tr), hide_index=True, width="stretch") if tr else st.caption("No trades yet.")
+            ev = _paper_db(BOT, "SELECT ts, kind, data FROM events ORDER BY id DESC LIMIT 15")
+            if ev:
+                st.markdown("**Decisions / events**")
+                st.dataframe(_pd.DataFrame(ev), hide_index=True, width="stretch")
+    if tab_strat.open:
+        with tab_strat:
+            st.markdown("""
+| Step | Rule |
+|---|---|
+| Week | first trading day after the previous NIFTY weekly expiry → this expiry (holiday-aware) |
+| Entry | 09:16 (window to 09:30, else the week is skipped): BUY CE/PE wings at ATM±100 first, then SELL ATM CE + PE; NRML |
+| Target | cost-to-close = (SCE+SPE)−(BCE+BPE) ≤ entry credit − ₹10/share → buy shorts back, then sell wings |
+| Re-entry | after a target: same day if before 14:45 at the new ATM, else next trading day 09:16; never after expiry day |
+| Exit A | expiry day 15:15 (marketable LIMIT → MARKET after 12 s; safety MARKET 15:25) |
+| Stop | none (a 25% SL removed the whole backtest gain) |
+| Guards | N_LOTS ≤ 27, qty ≤ freeze 1,800 (no slicing), own-symbol guard, HALT file on any half-built/half-closed fly |
+""")
+    if tab_stats.open:
+        with tab_stats:
+            cl = _paper_db(BOT, "SELECT * FROM trades WHERE status='CLOSED' ORDER BY id")
+            if not cl:
+                st.caption("No closed trades yet — the paper run needs ~20 trades for the Stage-11 gate.")
+            else:
+                df = _pd.DataFrame(cl)
+                net = df["net_pnl"].fillna(0)
+                w = net[net > 0]
+                c = st.columns(5)
+                c[0].metric("Trades", len(df))
+                c[1].metric("Net ₹ (after costs)", f"{net.sum():+,.0f}")
+                c[2].metric("Win rate", f"{(net > 0).mean() * 100:.0f}%")
+                c[3].metric("Avg cost ₹", f"{df['costs'].mean():,.0f}")
+                c[4].metric("Target exits", int((df['exit_reason'] == 'TARGET').sum()))
+                st.line_chart(net.cumsum().rename("cumulative net ₹"))
+                if "signal_credit" in df and "entry_credit" in df:
+                    slip = (df["signal_credit"] - df["entry_credit"]).dropna()
+                    if len(slip):
+                        st.caption(f"Entry slippage (signal credit − fill credit): avg {slip.mean():.2f}/share")
+                st.markdown("**By exit reason**")
+                st.dataframe(df.groupby("exit_reason")["net_pnl"].agg(["count", "sum", "mean"]).reset_index(),
+                             hide_index=True, width="stretch")
+                st.markdown("**All closed trades**")
+                st.dataframe(df, hide_index=True, width="stretch")
+                st.download_button("CSV", df.to_csv(index=False), f"{BOT}_trades.csv")
+    if tab_research.open:
+        with tab_research:
+            st.markdown("""
+**Study:** `research/studies/vwap_distance_short_straddle_ironfly` (v5/v6) · FLY100, TP ₹10 + re-entry, exit A.
+
+Backtest 2020–Dec 2026 at 30 lots with Fyers costs/margin: **+73.1L net**, 1,120 trades, 77% win, maxDD −5%, Sharpe 2.2.
+861 target exits +193.6L; 259 forced exits −120.5L (worst −1.41L). In-sample +55.6L, OOS since May 2025 +17.5L; 2026 YTD +4.4L.
+**Caveats:** no size-slippage model (upper bound), 1-minute bars, no tick-exact fills, margin ≈ ₹75k/lot (27 lots ≈ ₹20L).
+""")
+    if tab_logs.open:
+        with tab_logs:
+            lp = SPIKE_FADE_LOGS / f"{BOT}.log"
+            if lp.exists():
+                st.code("\n".join(lp.read_text(errors="replace").splitlines()[-120:]))
+            else:
+                st.caption("No log yet.")
 
 
 def render_vwap_rsi_div_sell_panel(ltps: dict):
@@ -14651,8 +15072,9 @@ def main():
         "🤖 NIFTY ATM Straddle Scalp", "🤖 ATM POC Reversion",
         "🤖 Straddle Spike-Fade", "🤖 Structure Sell", "🤖 FVG Reversal", "🤖 EMA Cross Sell",
         "🤖 VWAP RSI Div Sell", "🤖 Straddle Scalp (cs_fyers)", "🤖 Time-Value Seller",
-        "🤖 Nifty ICT FVG Sweep", "🤖 Expiry Straddle Sell", "🤖 Open Estimate", "🤖 Open Pair (cs_fyers)", "🤖 BANKNIFTY BB (crk)",
-        "🤖 NIFTY Expiry Hourly Straddle",
+        "🤖 Nifty ICT FVG Sweep", "🤖 Expiry Straddle Sell", "🤖 Straddle + Wing", "🤖 Open Estimate", "🤖 Open Pair (cs_fyers)", "🤖 BANKNIFTY BB (crk)",
+        "🤖 NIFTY Expiry Hourly Straddle", "🤖 Iron Fly Positional TP",
+        "🤖 NIFTY BTST Option Buying", "🤖 BANKNIFTY BTST Breakout",
     ]
     # _GRP_OPT = DAY TRADING bots only (flat by EOD). Positional bots (held
     # overnight / to expiry) live in _GRP_WK / _GRP_MO by holding horizon.
@@ -14911,8 +15333,18 @@ def main():
     elif view == "🤖 Time-Value Seller":
         render_time_value_sell_panel(ltps)
 
+    elif view == "🤖 NIFTY BTST Option Buying":
+        render_nifty_btst_option_buying_panel(ltps)
+    elif view == "🤖 BANKNIFTY BTST Breakout":
+        render_banknifty_btst_breakout_panel(ltps)
+    elif view == "🤖 Iron Fly Positional TP":
+        render_iron_fly_pos_tp_panel(ltps)
+
     elif view == "🤖 Expiry Straddle Sell":
         render_expiry_straddle_sell_panel(ltps)
+
+    elif view == "🤖 Straddle + Wing":
+        render_straddle_wing_panel(ltps)
 
     elif view == "🤖 BN ATM Carry Sell":
         render_banknifty_atm_carry_sell_panel(ltps)
