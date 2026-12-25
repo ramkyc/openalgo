@@ -2931,6 +2931,14 @@ _CSF_FLEET = [
      "SELECT COUNT(DISTINCT week_id) n, MIN(start_day) d0 FROM weeks",
      "SELECT COUNT(*) n, SUM(net_pnl) net FROM weeks WHERE status='DONE'",
      "data-gathering · ≥26 completed weeks · 10 lots"),
+    ("Open Strangle ±300 · rs20 stop", "nifty_open_strangle300_rs20", "NIFTY",
+     "SELECT COUNT(*) n, MIN(date) d0 FROM sessions WHERE bot_name='nifty_open_strangle300_rs20' AND status<>'SKIPPED'",
+     "SELECT COUNT(*) n, SUM(net_pnl) net FROM sessions WHERE bot_name='nifty_open_strangle300_rs20' AND status='CLOSED'",
+     "09:15:30 · combined +20 pts stop · 10 lots/leg · review ≥20 sessions"),
+    ("Open Strangle ±300 · leg75 stop", "nifty_open_strangle300_leg75", "NIFTY",
+     "SELECT COUNT(*) n, MIN(date) d0 FROM sessions WHERE bot_name='nifty_open_strangle300_leg75' AND status<>'SKIPPED'",
+     "SELECT COUNT(*) n, SUM(net_pnl) net FROM sessions WHERE bot_name='nifty_open_strangle300_leg75' AND status='CLOSED'",
+     "09:15:30 · per-leg 1.75x stop · 10 lots/leg · review ≥20 sessions"),
     ("BN ATM Carry Sell", "banknifty_atm_carry_sell_paper", "BANKNIFTY",
      "SELECT COUNT(DISTINCT date) n, MIN(date) d0 FROM days",
      "SELECT COUNT(*) n, SUM(net_pnl) net FROM cycles WHERE status='CLOSED'",
@@ -2974,7 +2982,13 @@ def _csf_track_note(name: str) -> str:
     return ""
 
 
+# Bots that journal several bot_name keys from one process: key -> shared db / state file name.
+_CSF_ALIAS = {"nifty_open_strangle300_rs20": "nifty_open_strangle300_paper",
+              "nifty_open_strangle300_leg75": "nifty_open_strangle300_paper"}
+
+
 def _csf_health(name: str) -> tuple[str, str]:
+    name = _CSF_ALIAS.get(name, name)
     state = _load(SPIKE_FADE_LOGS / f"{name}_state.json") or {}
     today = datetime.now().date().isoformat()
     day = state.get("date") or state.get("trade_date")
@@ -12306,7 +12320,7 @@ edge exists only pooled across the three indices. The current-ATM variant (D18) 
 
 def _paper_db(name: str, sql: str, params: tuple = ()) -> list[dict]:
     import sqlite3 as _sq
-    db = SPIKE_FADE_LOGS / f"{name}.db"
+    db = SPIKE_FADE_LOGS / f"{_CSF_ALIAS.get(name, name)}.db"
     if not db.exists():
         return []
     try:
@@ -12786,6 +12800,149 @@ def render_expiry_straddle_sell_panel(ltps: dict):
                                     "pnl_quote_net_rs", "pnl_ref_net_rs"],
                           net_note="Net = quote-based fills (bid at entry / ask at exit) minus modelled costs. "
                                    "`pnl_ref_net_rs` (bar-based reference) is in the log table.")
+    if tab_logs.open:
+        with tab_logs:
+            render_bot_log_tab(SPIKE_FADE_LOGS / f"{BOT}.log", key=f"log_{BOT}")
+
+
+def _strangle300_stats(df) -> dict:
+    """Headline metrics for one variant from its CLOSED session rows (date order)."""
+    p = df["net_pnl"].astype(float)
+    wins, losses = p[p > 0], p[p <= 0]
+    eq = p.cumsum()
+    return {"Days traded": len(p), "Win rate %": round(len(wins) / len(p) * 100), "Gross ₹": round(df["gross_pnl"].sum()),
+            "Costs ₹": round(df["costs"].sum()), "Net ₹": round(p.sum()), "Expectancy/day ₹": round(p.mean()),
+            "Avg win ₹": round(wins.mean()) if len(wins) else None, "Avg loss ₹": round(losses.mean()) if len(losses) else None,
+            "Profit factor": round(wins.sum() / -losses.sum(), 2) if losses.sum() < 0 else None,
+            "Max drawdown ₹": round((eq - eq.cummax().clip(lower=0)).min()), "Stop days": int((df["stops"] > 0).sum())}
+
+
+def render_nifty_open_strangle300_panel(ltps: dict):
+    """cs_fyers paper: NIFTY ATM±300 short strangle at 09:15:30, two stop variants side by side."""
+    import pandas as _pd
+    BOT = "nifty_open_strangle300_paper"
+    VARS = {"nifty_open_strangle300_rs20": "rs20 (combined +20 pts)", "nifty_open_strangle300_leg75": "leg75 (leg 1.75x)"}
+    st.markdown("## 🤖 NIFTY Open Strangle ±300 (paper)")
+    st.caption("Sells CE ATM+300 and PE ATM−300 at 09:15:30, 10 lots per leg per variant, flat by 15:15 · PAPER ONLY, no order layer. "
+               "Both variants share the same quotes and entry.")
+    state = _load(SPIKE_FADE_LOGS / f"{BOT}_state.json") or {}
+    tab_today, tab_rules, tab_stats, tab_research, tab_logs = st.tabs(
+        ["📊 Today", "🗺️ Strategy", "📒 Journal & stats", "📖 Research Findings", "📜 Logs"], on_change="rerun")
+    if tab_today.open:
+        with tab_today:
+            today = datetime.now().date().isoformat()
+            day = state.get("day") or {}
+            if state.get("phase") == "RUNNING":
+                try:
+                    age = (datetime.now() - datetime.fromisoformat(state["heartbeat_at"])).total_seconds()
+                    if age > 60:
+                        st.error(f"Heartbeat is {int(age)}s old while the bot says RUNNING.")
+                except Exception:
+                    st.error("Bot state has no readable heartbeat.")
+            c = st.columns(4)
+            c[0].metric("Phase", state.get("phase", "?")); c[1].metric("Trade date", state.get("trade_date", "?"))
+            c[2].metric("Day status", day.get("status", "—")); c[3].metric("Heartbeat", str(state.get("heartbeat_at", "—"))[11:19] or "—")
+            if day.get("date") != today:
+                st.caption("No position today.")
+            else:
+                if day.get("reason"):
+                    st.warning(f"Skipped: {day['reason']}")
+                if day.get("atm"):
+                    st.caption(f"Spot open {day.get('spot_open')} · ATM {day.get('atm')} · expiry {day.get('expiry')} · DTE {day.get('dte')} · "
+                               f"VIX {day.get('vix')} · gap {day.get('gap_pct')}% · entry premium {day.get('combined_premium')}")
+                rows = []
+                for v, legs in (day.get("variants") or {}).items():
+                    for side, leg in legs.items():
+                        e, x = day["entry"][side], leg.get("exit") or {}
+                        q = (day.get("last") or {}).get(side) or {}
+                        mark = x.get("fill") or q.get("ltp")
+                        rows.append({"variant": VARS.get(v, v), "leg": side, "strike": day["strikes"][side], "sold @": e["fill"],
+                                     "LTP": q.get("ltp"), "status": "open" if leg.get("open") else x.get("reason"),
+                                     "exit @": x.get("fill"), "gross ₹": round((e["fill"] - mark) * day["lot"] * 10) if mark else None,
+                                     "max adverse pts": leg.get("mae")})
+                if rows:
+                    st.dataframe(_pd.DataFrame(rows), hide_index=True, width="stretch")
+            ev = _paper_db(BOT, "SELECT ts, bot_name, kind, data FROM events ORDER BY id DESC LIMIT 15")
+            if ev:
+                st.markdown("**Recent events**"); st.dataframe(_pd.DataFrame(ev), hide_index=True, width="stretch")
+    if tab_rules.open:
+        with tab_rules:
+            st.table(_pd.DataFrame(
+                [("Days", "Every NSE trading day, expiry included; nearest weekly expiry"),
+                 ("Strikes", "ATM = 09:15 spot open rounded to 100; sell CE ATM+300 and PE ATM−300"),
+                 ("Size", "10 lots per leg per variant (lot size from the instrument master)"),
+                 ("Entry", "First tick of each leg from 09:15:30; either missing by 09:16:00 → skip the day"),
+                 ("Stop rs20", "Combined premium up 20 points on entry LTP → exit both legs"),
+                 ("Stop leg75", "Leg LTP at 1.75x its entry LTP → exit that leg only"),
+                 ("Exit", "Next quote after a stop; all open legs at 15:15:00"),
+                 ("Paper fills", "Sell at best bid, buy back at best ask"),
+                 ("Not used", "No re-entry, target or entry filters"),
+                 ("Margin (approx.)", "₹19.4 L per variant, about ₹26 L on expiry day")], columns=["Rule", "Value"]).set_index("Rule"))
+    if tab_stats.open:
+        with tab_stats:
+            days = _pd.DataFrame(_paper_db(BOT, "SELECT * FROM sessions WHERE status='CLOSED' ORDER BY date"))
+            legs = _pd.DataFrame(_paper_db(BOT, "SELECT * FROM trades ORDER BY date, bot_name, leg"))
+            if days.empty:
+                st.info("No closed days yet.")
+            else:
+                present = [v for v in VARS if (days["bot_name"] == v).any()]
+                st.markdown("**Variants side by side** (one row of P&L per day)")
+                st.dataframe(_pd.DataFrame({VARS[v]: _strangle300_stats(days[days["bot_name"] == v]) for v in present}),
+                             width="stretch")
+                st.markdown("**Cumulative net P&L**")
+                cum = days.pivot(index="date", columns="bot_name", values="net_pnl").rename(columns=VARS).astype(float).cumsum()
+                cum.index = _pd.to_datetime(cum.index)
+                st.line_chart(cum, height=220)
+                st.markdown("**Daily table** (newest first)")
+                daily = days.pivot(index="date", columns="bot_name", values=["net_pnl", "stops"])
+                daily.columns = [f"{'net ₹' if a == 'net_pnl' else 'stops'} · {b.rsplit('_', 1)[1]}" for a, b in daily.columns]
+                st.dataframe(daily.iloc[::-1], width="stretch")
+            if not legs.empty:
+                legs["variant"] = legs["bot_name"].str.rsplit("_", n=1).str[1]
+                legs["vix bucket"] = _pd.cut(_pd.to_numeric(legs["vix"], errors="coerce"), [0, 12, 15, 20, 999],
+                                             labels=["<12", "12-15", "15-20", "20+"])
+                st.markdown("**Breakdowns** (per leg, ₹ net)")
+                cols = st.columns(2)
+                for i, (col, title) in enumerate([("exit_reason", "By exit reason"), ("leg", "By leg"), ("dte", "By DTE"),
+                                                  ("weekday", "By weekday"), ("vix bucket", "By VIX")]):
+                    t = legs.pivot_table(index=col, columns="variant", values="net_pnl", aggfunc=["count", "sum"], observed=True)
+                    t.columns = [f"{'legs' if a == 'count' else 'net ₹'} · {b}" for a, b in t.columns]
+                    with cols[i % 2]:
+                        st.markdown(f"**{title}**")
+                        st.dataframe(t.round(0), width="stretch")
+                st.markdown("**Fill quality** (review items: bid/ask fills vs modelled slippage, stop fill vs trigger)")
+                q = legs.assign(entry_slip=legs["signal_price"] - legs["entry_price"],
+                                exit_slip=legs["exit_price"] - legs["exit_signal_price"],
+                                stop_fill_minus_trigger=legs["exit_price"] - legs["trigger_ltp"].astype(float))
+                q = q.groupby("variant")[["entry_slip", "exit_slip", "stop_fill_minus_trigger", "slippage_rs", "entry_delay_s"]].mean()
+                st.caption("Averages per leg: slips in points, slippage_rs in ₹ for the whole leg.")
+                st.dataframe(q.round(3), width="stretch")
+                st.markdown("**Trade log** (newest first)")
+                show = legs.drop(columns=["variant", "vix bucket"]).iloc[::-1]
+                st.dataframe(show, hide_index=True, width="stretch")
+                st.download_button("⬇️ CSV", show.to_csv(index=False).encode(), file_name=f"{BOT}_journal.csv", key=f"jcsv_{BOT}")
+            skips = _paper_db(BOT, "SELECT date, bot_name, reason FROM sessions WHERE status='SKIPPED' ORDER BY date DESC")
+            issues = _paper_db(BOT, "SELECT ts, kind, data FROM events WHERE kind IN ('feed_gap','feed_recovered','stale_quote','restart',"
+                                    "'state_unreadable') ORDER BY id DESC LIMIT 200")
+            st.markdown("**Skipped days**")
+            if skips:
+                st.dataframe(_pd.DataFrame(skips), hide_index=True, width="stretch")
+            else:
+                st.caption("None.")
+            st.markdown("**Feed gaps, stale quotes and restarts**")
+            if issues:
+                st.dataframe(_pd.DataFrame(issues), hide_index=True, width="stretch")
+            else:
+                st.caption("None.")
+    if tab_research.open:
+        with tab_research:
+            st.caption("Backtest expectation at 650 qty, mean net per day: rs20 ₹3,118 (ticks 2023-25) / ₹2,256 (764 days); "
+                       "leg75 ₹3,239 / ₹2,599. Stop days about 31-35% (rs20) and 53-54% (leg75). Marginal in 2026.")
+            f = Path.home() / "Developer/research/studies/nifty_open_premium_decay/results_summary.md"
+            if f.exists():
+                st.markdown(f.read_text())
+            else:
+                st.info(f"Study summary not found: {f}")
     if tab_logs.open:
         with tab_logs:
             render_bot_log_tab(SPIKE_FADE_LOGS / f"{BOT}.log", key=f"log_{BOT}")
@@ -15072,7 +15229,7 @@ def main():
         "🤖 NIFTY ATM Straddle Scalp", "🤖 ATM POC Reversion",
         "🤖 Straddle Spike-Fade", "🤖 Structure Sell", "🤖 FVG Reversal", "🤖 EMA Cross Sell",
         "🤖 VWAP RSI Div Sell", "🤖 Straddle Scalp (cs_fyers)", "🤖 Time-Value Seller",
-        "🤖 Nifty ICT FVG Sweep", "🤖 Expiry Straddle Sell", "🤖 Straddle + Wing", "🤖 Open Estimate", "🤖 Open Pair (cs_fyers)", "🤖 BANKNIFTY BB (crk)",
+        "🤖 Nifty ICT FVG Sweep", "🤖 Expiry Straddle Sell", "🤖 Straddle + Wing", "🤖 Open Strangle ±300", "🤖 Open Estimate", "🤖 Open Pair (cs_fyers)", "🤖 BANKNIFTY BB (crk)",
         "🤖 NIFTY Expiry Hourly Straddle", "🤖 Iron Fly Positional TP",
         "🤖 NIFTY BTST Option Buying", "🤖 BANKNIFTY BTST Breakout",
     ]
@@ -15345,6 +15502,9 @@ def main():
 
     elif view == "🤖 Straddle + Wing":
         render_straddle_wing_panel(ltps)
+
+    elif view == "🤖 Open Strangle ±300":
+        render_nifty_open_strangle300_panel(ltps)
 
     elif view == "🤖 BN ATM Carry Sell":
         render_banknifty_atm_carry_sell_panel(ltps)
