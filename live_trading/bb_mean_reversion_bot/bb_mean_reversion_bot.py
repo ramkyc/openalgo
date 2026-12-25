@@ -78,6 +78,7 @@ load_dotenv(ROOT / ".env")
 from live_trading.api_utils                import (
     get_expiry_dates, get_option_symbol, get_history, is_market_holiday
 )
+from live_trading.shared.transaction_costs import compute_round_trip_cost
 from live_trading.shared.atm_resolver      import get_option_ltp
 from live_trading.shared.order_fill        import fetch_fill_price
 from live_trading.shared.telegram_notifier import send_async
@@ -1051,8 +1052,6 @@ class BbMeanReversionBot:
         # Net P&L (BUY then SELL — long option)
         gross_pnl  = (exit_opt - entry_opt) * qty
         try:
-            sys.path.insert(0, str(ROOT.parent / "options_data"))
-            from research.transaction_costs import compute_round_trip_cost
             cost = compute_round_trip_cost(
                 entry_premium     = entry_opt,
                 exit_premium      = exit_opt,
@@ -1063,6 +1062,7 @@ class BbMeanReversionBot:
                 brokerage_per_order = 20,
             )
         except Exception:
+            logger.exception("Cost calculation failed; recording zero cost for this trade")
             cost = 0.0
         net_pnl = gross_pnl - cost
 
