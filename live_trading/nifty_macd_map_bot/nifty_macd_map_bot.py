@@ -68,18 +68,8 @@ ROOT = Path(__file__).parent.parent.parent   # .../openalgo
 sys.path.insert(0, str(ROOT))
 load_dotenv(ROOT / ".env")
 
-# ── Research cost module (options_data sibling repo) ─────────────────────────
-_RESEARCH_ROOT = ROOT.parent.parent / "options_data"
-if _RESEARCH_ROOT.exists() and str(_RESEARCH_ROOT) not in sys.path:
-    sys.path.insert(0, str(_RESEARCH_ROOT))
-
-try:
-    from research.transaction_costs import compute_round_trip_cost
-except ImportError:
-    def compute_round_trip_cost(**_kwargs):  # type: ignore[misc]
-        return 0.0
-
 from live_trading.shared import ta_compat as ta
+from live_trading.shared.transaction_costs import compute_round_trip_cost
 from live_trading.api_utils               import get_expiry_dates, get_option_symbol, get_history
 from live_trading.shared.atm_resolver     import get_option_ltp
 from live_trading.shared.telegram_notifier import send_async

@@ -68,15 +68,7 @@ from live_trading.shared.tick_watchdog   import TickWatchdog
 from services.option_chain_service import get_option_chain
 from live_trading.nifty_gex_ict_v2_bot.study_gex import study_gex_chain
 
-# Cross-repo import: pure ICT confirmation functions from options_data research.
-# Safe -- this module's import chain is pandas/numpy-only (verified: no
-# duckdb/numba/vectorbt), unlike gex_ict_confluence_study.stage0_discovery
-# which pulls in greeks_engine's numba dependency (not installed in this
-# venv). first_break/reaches_level_after logic is therefore reimplemented
-# inline below (as an online/causal equivalent) instead of cross-imported.
-OPTIONS_DATA_ROOT = Path("/Users/ramakrishna/Developer/options_data")
-sys.path.insert(0, str(OPTIONS_DATA_ROOT))
-from research.gex_ict_v2_study.ict_signals import detect_mss, detect_ifvg, resample_ohlcv  # noqa: E402
+from live_trading.shared.ict_signals import detect_mss, detect_ifvg, resample_ohlcv  # noqa: E402
 
 # ── Logging ───────────────────────────────────────────────────────────────────
 LOGS_DIR = Path(__file__).parent.parent / "logs"
