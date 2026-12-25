@@ -1,5 +1,7 @@
 # Bot Deployment Checklist
 
+> 2026-12-25: a study may be in `~/Developer/research/studies/` (new) or `~/Developer/options_data/research/` (older). Bots never import code from a study or data folder. Data layout: `~/Developer/research/docs/DATA_LAYOUT.md`.
+
 Use this as a final gate before declaring any bot code complete or requesting Stage 12 sign-off.
 
 ## Pre-Code (Research Handoff)

@@ -9,3 +9,6 @@ Rules:
 
 ## Bot journal & stats data — MANDATORY for every new bot (any AI or human)
 Applies to Claude Code, Antigravity/Gemini, Codex, Cursor, or anyone else writing a bot. A bot is NOT done until it records, per closed trade, a queryable row with: bot_name (literal registry key), date, symbol/strike/expiry/side/lots, entry+exit timestamps and fill prices, the intended signal price (slippage), an `exit_reason` enum, gross + costs + **net** P&L, and the **signal context at entry** (indicator/filter values, DTE, VIX, regime). Skipped signals go to a decisions/events record. The dashboard must have a "📒 Journal & stats" tab fed by this data (reference: `render_time_value_sell_panel`), and cs_fyers bots must be in `_CSF_FLEET`. Full spec: `~/Developer/fyers_cs/openalgo/docs/trading/deployment-checklist.md` → "Journal & Stats Data Contract". Read it before writing any bot; reject/redo work that lacks it.
+
+## Market data location (2026-12-25)
+Market data lives on the SSD at `/Volumes/QuantData/research/` (stocks, futures, options; also `~/Developer/research/data/`). New bots and studies save market data only there; bot state, journals and logs stay with the bot. `~/Developer/options_data` is legacy and read-only. Read `~/Developer/research/docs/DATA_LAYOUT.md` before using or saving data.

@@ -1,6 +1,8 @@
 # Trading Bot Pipeline
 
-**Authoritative research reference:** `~/Developer/options_data/CLAUDE.md` — read before any research or bot work.
+> 2026-12-25: new research is done in `~/Developer/research/studies/`; `options_data/research/` holds older studies. Market data lives on the SSD (`~/Developer/research/docs/DATA_LAYOUT.md`). Bots never import code from either.
+
+**Authoritative research reference:** `~/Developer/research/CLAUDE.md` (older studies: `~/Developer/options_data/CLAUDE.md`) — read before any research or bot work.
 
 ## The Path from Research to Live Trading
 
@@ -19,7 +21,7 @@ STAGE 13 — Live Trading (real money)
 
 ## Stages 1–10 — Research & Backtesting (not done here)
 
-All backtesting is in `~/Developer/options_data/` using local historical data from `data/options_data.duckdb`. This repo does NOT contain research scripts.
+New backtesting is in `~/Developer/research/` using the warehouse on the SSD (`lib/data_access.py`); older studies are in `~/Developer/options_data/`. This repo does NOT contain research scripts.
 
 When a strategy arrives from `options_data`, the handoff artifacts are:
 - `research/<strategy_name>/results_summary.md` — stage-by-stage pass/fail with metrics
