@@ -78,6 +78,8 @@ PAGE_BOTS = {          # dashboard page -> bot with a live order path
     "🤖 NIFTY BTST Option Buying": "nifty_btst_option_buying",
     "🤖 BANKNIFTY BTST Breakout": "banknifty_btst_breakout",
     "🤖 Iron Fly Positional TP": "nifty_iron_fly_positional_tp",
+    "🤖 EMA Cross Sell": "ema_cross_sell_paper",
+    "🤖 Expiry Straddle Sell": "expiry_straddle_sell_paper",
 }
 
 
@@ -86,6 +88,8 @@ def _where(m: dict, accounts: dict) -> str:
     live = ", ".join(f"{accounts.get(r['broker'], r['broker'])} {r['lots']} lots" for r in book)
     if m["mode"] == "live":
         return live
+    if m.get("mirror"):               # the paper book has its own size, from the bot's config
+        return f"paper book; live copy: {live}" if m["mode"] == "both" else "paper book only"
     n = m["max_lots"] if m["mode"] == "both" else m["lots"]
     paper = f"{n} lot{'s' if n != 1 else ''} on paper"
     return f"{paper}; live: {live}" if m["mode"] == "both" else paper
@@ -97,7 +101,11 @@ def _switch_body(m: dict, status: dict, armed: bool) -> None:
         st.error(f"Switch file unreadable, so the bot stays on paper: {m['error']}")
     if m["open_position"]:
         st.warning(f"Cannot change now: {m['open_position']}.")
-    modes = ["paper", "live"] + (["both"] if m.get("both") else [])
+    modes = ["paper", "both"] if m.get("mirror") else ["paper", "live"] + (["both"] if m.get("both") else [])
+    if m.get("mirror"):
+        st.caption("The paper book always runs. Paper and Live adds a live copy of each trade."
+                   + (" Only the winged variant (0916F) is copied, with a 2x stop on each short."
+                      if bot == "expiry_straddle_sell_paper" else ""))
     mode = st.radio("Run as", modes, index=modes.index(m["mode"]), format_func=MODE_NAMES.get,
                     horizontal=True, key=f"tm_m_{bot}")
     if mode == "paper":
@@ -150,6 +158,8 @@ def _saved_mode(bot: str) -> str:
     sys.modules[name] = module
     spec.loader.exec_module(module)
     chosen = module.read(bot)
+    if not chosen and module.REGISTRY[bot].get("mirror"):
+        return "paper book only (no live copy set)"
     return MODE_BADGES[chosen.mode] if chosen else "not set yet (paper unless the bot's .env says otherwise)"
 
 
@@ -174,6 +184,8 @@ def render_page_switch(view: str) -> None:
         st.markdown(f"**{MODE_BADGES[m['mode']]}** · {_where(m, status['accounts'])}")
         with st.expander("Change Paper / Live"):
             st.caption("Range Lock reads the switch at 09:35. " if bot == "nifty_range_lock" else
+                       "This bot reads the switch at each entry. An open live trade is finished either way."
+                       if m.get("mirror") else
                        "This bot reads the switch when it starts; if it is already running today, "
                        "the change applies from its next start.")
             _switch_body(m, status, _pin_box(status, f"page_{bot}"))

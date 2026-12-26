@@ -12733,6 +12733,28 @@ forward evidence, not because the backtest passed.
             render_bot_log_tab(SPIKE_FADE_LOGS / "fvg_reversal_paper.log")
 
 
+def _live_copy_section(bot: str):
+    """Rows of the live copy (cs_fyers shared/live_book.py): journal and events. Silent until there are any."""
+    import pandas as _pd
+    rows = _paper_db(bot, "SELECT * FROM live_trades ORDER BY date DESC, trade_no DESC, leg")
+    events = _paper_db(bot, "SELECT ts, kind, msg FROM live_events ORDER BY ts DESC LIMIT 20")
+    if not rows and not events:
+        return
+    st.markdown("---")
+    st.markdown("### 🔴 Live copy")
+    if rows:
+        df = _pd.DataFrame(rows)
+        c = st.columns(4)
+        c[0].metric("Live trades", len(df[["date", "trade_no"]].drop_duplicates()))
+        c[1].metric("Live net ₹", f"{df['net_pnl'].sum():+,.0f}")
+        c[2].metric("Costs ₹", f"{df['costs'].sum():,.0f}")
+        c[3].metric("Slippage vs signal ₹", f"{df['slippage_rs'].sum():,.0f}")
+        st.dataframe(df, hide_index=True, width="stretch")
+    if events:
+        st.markdown("**Live events (entries, exits, skips, halts)**")
+        st.dataframe(_pd.DataFrame(events), hide_index=True, width="stretch")
+
+
 def render_ema_cross_sell_panel(ltps: dict):
     """Paper-only: NIFTY 1m EMA34/89 cross (SMA50 filter) → SELL ATM option."""
     import pandas as _pd
@@ -12741,7 +12763,7 @@ def render_ema_cross_sell_panel(ltps: dict):
     st.caption(
         "NIFTY 1m · EMA34 × EMA89 cross on the continuous series + SMA50 filter · bullish → SELL ATM PE, bearish → SELL ATM CE · "
         "10 lots · sold at bid, bought back at ask · exit on opposite cross / 15:14 (never overnight) / +50% premium stop · "
-        "PAPER ONLY · first run 2026-10-05 · backtest net +₹101L (IS +77 / OOS +24), 6 of 7 years, random-side control negative · "
+        "live copy only if switched above · first run 2026-10-05 · backtest net +₹101L (IS +77 / OOS +24), 6 of 7 years, random-side control negative · "
         "BANKNIFTY and SENSEX were tested and FAILED — NIFTY only"
     )
     tab_today, tab_strat, tab_stats, tab_research, tab_sheet, tab_logs = st.tabs(
@@ -12795,6 +12817,7 @@ nearest expiry after today. An entry seen more than 90 s after the bar close, or
 """)
     if tab_stats.open:
         with tab_stats:
+            _live_copy_section(BOT)
             rows = _paper_db(BOT, "SELECT * FROM trades WHERE net_rs IS NOT NULL ORDER BY date DESC, n DESC")
             if not rows:
                 st.info("No closed trades journalled yet.")
@@ -13069,7 +13092,7 @@ def render_expiry_straddle_sell_panel(ltps: dict):
     import pandas as _pd
     BOT = "expiry_straddle_sell_paper"
     st.markdown("## 🤖 Expiry-Day Straddle Sell (paper)")
-    st.caption("Sells the ATM straddle on expiry days at 09:16 · quote-polled SL · 5 slots · PAPER ONLY · first run 2026-10-13")
+    st.caption("Sells the ATM straddle on expiry days at 09:16 · quote-polled SL · 5 slots · live copy (winged slot only) if switched above · first run 2026-10-13")
     state = _load(SPIKE_FADE_LOGS / f"{BOT}_state.json") or {}
     tab_today, tab_stats, tab_logs = st.tabs(["📊 Today", "📒 Journal & stats", "📜 Logs"], on_change="rerun")
     if tab_today.open:
@@ -13102,6 +13125,7 @@ def render_expiry_straddle_sell_panel(ltps: dict):
                                     "pnl_quote_net_rs", "pnl_ref_net_rs"],
                           net_note="Net = quote-based fills (bid at entry / ask at exit) minus modelled costs. "
                                    "`pnl_ref_net_rs` (bar-based reference) is in the log table.")
+            _live_copy_section(BOT)
     if tab_logs.open:
         with tab_logs:
             render_bot_log_tab(SPIKE_FADE_LOGS / f"{BOT}.log", key=f"log_{BOT}")
