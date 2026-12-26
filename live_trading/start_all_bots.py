@@ -2,10 +2,8 @@
 Multi-Bot Launcher for Live (Analyzer) Trading
 
 Active bots:
-1. Nifty BB Overbought Bot (BB(30,3σ) 5-min, NIFTY ATM PE sell, paper trading)
+1. [RETIRED 2026-12-26 — Nifty BB Overbought Bot: study sold CE, bot sold PE]
 12. BANKNIFTY BB Opening Candle Bot (BB(20,2σ) on 09:15 1-min candle, BNF CE+PE + SENSEX PE, paper trading)
-   ↳ Research validated (bb_deep_study Study A, 2026-03-21). IS Sharpe +3.63, OOS +10.65.
-   ↳ OVERBOUGHT-only, 09:15–10:30 entry, daily ADX-14 <25 filter, E4 −30% exit.
 2. Tick Stasher (infra — continuous tick recording)
 3. Pre-Open Gap Fade Bot (Nifty 50 stocks, paper trading)
 4. Nifty Trend Seller Bot (ADX+RSI+MACD confluence, NIFTY ATM CE/PE sell, combined)
@@ -139,6 +137,18 @@ logging.basicConfig(
 logger = logging.getLogger(__name__)
 
 BOTS = [
+    # NIFTY BB Call Sell Bot — RETIRED 2026-12-26 (user decision), before its first session. Below the 10%
+    # post-tax bar in 2020-2024: research/studies/bb_ce_sell_three_index/results_summary.md.
+    # 10-lot PAPER forward test (user decision 2026-12-26). Not a validated strategy:
+    # research/studies/nifty_bb_ob_replay/results_summary.md. Stops itself at -Rs 2,50,000.
+    # {
+    #     'name': 'NIFTY BB Call Sell Bot',
+    #     'script': 'live_trading/nifty_bb_ce_sell_bot/nifty_bb_ce_sell_bot.py',
+    #     'description': (
+    #         '5-min NIFTY close > BB(30,3σ) before 10:30 → SELL ATM CE (DTE ≥ 2), premium ≥ ₹150. '
+    #         '30% target, 2× SL, exit 15:14. 10 lots. Paper forward test.'
+    #     )
+    # },
     # Bollinger Bands Options Bot — RETIRED 2026-03-21
     # Research (options_data/research/bb_options_study/) showed:
     #   Strategy A (BUY lower BB) BB(45,1.5) SL=30%: IS Sharpe -0.64 (NIFTY), -2.06 (SENSEX),
@@ -197,16 +207,19 @@ BOTS = [
     #   Daily ADX-14 filter (< 25): ADX>25 destroys edge (IS Sharpe drops to -3.04)
     #   SENSEX and BANKNIFTY fail Stage 9 → NIFTY-only
     #   Min premium: ₹150 (₹200 on expiry days); E4 exit at −30% premium decay
-    {
-        'name': 'Nifty BB Overbought Bot',
-        'script': 'live_trading/nifty_bb_overbought_bot/nifty_bb_overbought_bot.py',
-        'description': (
-            'BB(30,3σ) 5-min OVERBOUGHT → sell NIFTY ATM PE. '
-            'Entry 09:15–10:30, daily ADX-14 <25 filter, min premium ₹150, '
-            'E4 exit −30% decay, SL 2×, 1 lot, BFO paper trading. '
-            'Research: IS Sharpe +3.63, OOS +10.65.'
-        )
-    },
+    # Nifty BB Overbought Bot — RETIRED 2026-12-26 (user decision). The research behind the
+    # approval above sold CE (study_a_index_bb.py) while its report and this bot sold PE, so
+    # its figures never applied to the bot. See research/studies/nifty_bb_ob_replay/.
+    # {
+    #     'name': 'Nifty BB Overbought Bot',
+    #     'script': 'live_trading/nifty_bb_overbought_bot/nifty_bb_overbought_bot.py',
+    #     'description': (
+    #         'BB(30,3σ) 5-min OVERBOUGHT → sell NIFTY ATM PE. '
+    #         'Entry 09:15–10:30, daily ADX-14 <25 filter, min premium ₹150, '
+    #         'E4 exit −30% decay, SL 2×, 1 lot, BFO paper trading. '
+    #         'Research: IS Sharpe +3.63, OOS +10.65.'
+    #     )
+    # },
     # Candle Breaker Bot — RETIRED 2026-03-21
     # Research (options_data/research/candle_breaker_study/) showed:
     #   IS Sharpe 0.82 (FAIL >1.5), OOS Sharpe -5.21 (FAIL >1.0).

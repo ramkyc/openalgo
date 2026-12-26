@@ -200,7 +200,8 @@ Notes:
 ~~| EMA Swing Scanner | 16 NIFTY50 stocks | Daily (15:30 IST) | 📝 Paper | EMA pullback + RSI | 1×ATR | 3×ATR (trail) | 5 |~~ (**RETIRED 2026-06-04** — WR 0%, P&L −₹8,820, 2 trades; no formal research study)
 | Pre-Open Gap Fade | 48 NIFTY50 stocks | Pre-open → 10:00 AM | 📝 Paper | Gap ±2% | 0.5% from entry | Time exit 10:00 AM | 10 |
 | HTF PO3 Bot | NIFTY + BANKNIFTY | 60m/5m/1m | 🚀 Live (fyers_cs) | PO3 + FVG + CISD | 1.5–2× premium | 0.3–0.7× premium | 1 each |
-| Nifty BB Overbought | NIFTY weekly ATM PE | 5-min | 📝 Paper | Close > BB(30, 3σ) | 2× premium | 30% premium decay | 1 |
+| Nifty BB Call Sell | NIFTY weekly ATM CE | 5-min | 🛑 Retired 2026-12-26 | Close > BB(30, 3σ) before 10:30 | 2× premium | 30% premium decay | 10 |
+| Nifty BB Overbought | NIFTY weekly ATM PE | 5-min | 🛑 Retired 2026-12-26 | Close > BB(30, 3σ) | 2× premium | 30% premium decay | 1 |
 | Nifty Trend Seller | NIFTY weekly ATM PE/CE | 1-min | 🔬 Analyze | ADX + RSI + MACD | 2× premium | EOD (theta decay) | 1 per leg |
 | SENSEX Trend Seller | SENSEX weekly ATM CE | 1-min | 🔬 Analyze | ADX + RSI + MACD (short only) | 2× premium | EOD (theta decay) | 1 |
 | BANKNIFTY BB Options | BANKNIFTY monthly ATM CE/PE | 1-min option premium | Retired 2026-09-26 | Premium close > BB(20, 2σ) upper | 1.5× premium | SMA reversion | 1 (skip expiry days) |
@@ -322,7 +323,26 @@ Notes:
 
 ---
 
-## 4. Nifty BB Overbought Bot — 📝 Paper
+## Nifty BB Call Sell Bot — 🛑 Retired 2026-12-26 (added and stopped the same day, no trades)
+
+- **Why:** below the 10% post-tax bar in 2020–2024 (`~/Developer/research/studies/bb_ce_sell_three_index/`). Code kept.
+
+- **Code:** `live_trading/nifty_bb_ce_sell_bot/` (rules in `signal_logic.py`, tests in `test_bot.py`)
+- **Entry:** a 5-min NIFTY bar (09:15–15:29 prices only) closes above BB(30, 3σ) before 10:30; sell the ATM CE of the
+  nearest expiry at least 2 days out; premium ≥ ₹150; one position at a time; 10 lots MIS.
+- **Exits:** 30% premium decay, 2× premium stop (SL-M), 15:14.
+- **Stop rule:** no new entries once cumulative net reaches −₹2,50,000. Review after 30 trades.
+- **Status:** not a validated strategy (not all research stages passed). Study:
+  `~/Developer/research/studies/nifty_bb_ob_replay/results_summary.md`.
+- Runs on paper only while the OpenAlgo Sandbox/Analyze toggle is on.
+
+---
+
+## 4. Nifty BB Overbought Bot — 🛑 Retired 2026-12-26
+
+> Stopped by user decision. The study code sold CE while its report and this bot sold PE, so the
+> approval figures never applied. Details: `research/studies/nifty_bb_ob_replay/results_summary.md`.
+> The sections below are kept as history.
 
 > **2026-07-04 — F2 premium-strength filter added (SHADOW mode).** At entry the bot now
 > evaluates the 09:20-anchored ATM straddle state (shared/premium_state.py): F2 = combined

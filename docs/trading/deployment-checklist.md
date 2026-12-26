@@ -64,6 +64,8 @@ Verify by starting the dashboard (`uv run streamlit run live_trading/streamlit_d
 
 Every bot — OpenAlgo (`live_trading/`) or cs_fyers/crk_fyers — must record enough data **at build time** to power a "📒 Journal & stats" dashboard tab. Retrofitting is expensive and the data is unrecoverable once a session has passed. This applies equally to code written by Claude Code, Antigravity/Gemini, Codex, Cursor or any other agent, and by hand.
 
+**The bar (2026-12-26):** a bot is good only if it returns **more than 10% a year after 25% income tax** on the capital it needs, with all trading costs already deducted (`live_trading/shared/hurdle.py`). Declare that `capital` (₹) in the bot's `bot_registry.py` entry, state the assumption, and state the backtest's post-tax yearly figure before deploying. The "📒 Journal & stats" tab shows the live figure once there are 90 days of history. cs_fyers / crk_fyers bots must show the same figure from their own journals.
+
 **Record, per trade (one row per closed trade/leg, in a queryable store — never only in a log file):**
 - identity: bot_name (literal registry key), date, instrument/symbol, strike, expiry, side, lots/qty
 - entry: timestamp, price actually filled, and the *intended* signal price (to measure slippage)

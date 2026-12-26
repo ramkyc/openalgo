@@ -102,6 +102,7 @@ def get_workspace_paths(ws_id: str):
 
     state_files = {
         "NIFTY_BB_OB": logs / "nifty_bb_overbought_state.json",
+        "NIFTY_BB_CE": logs / "nifty_bb_ce_sell_state.json",
         "NIFTY_TS":    logs / "nifty_trend_seller_state.json",
         "SENSEX_TS":   logs / "sensex_trend_seller_state.json",
         # "GAP_FADE":  retired 2026-06-24 — no post-cost edge on equity intraday
@@ -550,6 +551,11 @@ st.markdown("""
 # ── Paths ──────────────────────────────────────────────────────────────────────
 # Bot metadata (common across all workspaces)
 BOT_META = {
+    "NIFTY_BB_CE": {
+        "name":     "Nifty BB Call Sell",
+        "script":   "nifty_bb_ce_sell_bot.py",
+        "research": "Forward test only — not validated",
+    },
     "NIFTY_BB_OB": {
         "name":     "Nifty BB Overbought",
         "script":   "nifty_bb_overbought_bot.py",
@@ -1091,6 +1097,10 @@ def _collect_all_open_symbols() -> dict:
                 if leg_dict and isinstance(leg_dict, dict):
                     _add_opt(leg_dict.get("symbol", ""))
 
+    ce_state = _load(STATE_FILES["NIFTY_BB_CE"]) or {}
+    if ce_state.get("active_trade"):
+        _add_opt(ce_state["active_trade"].get("symbol", ""))
+
     # HTF PO3 bot — two independent state machines keyed by index symbol
     po3_state = _load(STATE_FILES["HTF_PO3"])
     if po3_state:
@@ -1314,7 +1324,7 @@ def render_heartbeats():
 
     keys_in_order = [
         # Options bots (intraday)
-        "NIFTY_BB_OB", "NIFTY_TS", "SENSEX_TS", "HTF_PO3",
+        "NIFTY_BB_CE", "NIFTY_BB_OB", "NIFTY_TS", "SENSEX_TS", "HTF_PO3",
         "BNF_BB_OC", "BB_MEAN_REV", "NIFTY_MACD_MAP", "NIFTY_EOD_HOLD", "NTS_OBI",
         "NIFTY_EMA_SPREAD", "BANKNIFTY_EMA_SPREAD", "SENSEX_EMA_SPREAD",
         "IRON_FLY_WEEKLY", "SENSEX_IRON_FLY_WEEKLY", "BNF_IRON_FLY_MONTHLY",
@@ -1678,6 +1688,19 @@ def render_portfolio_snapshot(ltps: dict, positionbook: dict | None = None):
             pnl   = (entry - ltp) * qty
             since = t.get("entry_time", "")[:16].replace("T", " ")
             _add_open("BB Overbought", sym, "SELL PE", entry, ltp, sl, e4, qty, pnl, since)
+
+    # ── Nifty BB Call Sell ─────────────────────────────────────────────────────
+    state = _load(STATE_FILES["NIFTY_BB_CE"]) or {}
+    t = state.get("active_trade")
+    if t:
+        entry, qty = float(t["entry"]), int(t["qty"])
+        ltp = ltps.get(t["symbol"], entry)
+        _add_open("BB Call Sell", t["symbol"], "SELL CE", entry, ltp, float(t["stop"]), float(t["target"]), qty,
+                  (entry - ltp) * qty, t.get("entry_time", "")[:16].replace("T", " "))
+    for t in _load_today_trades("nifty_bb_ce_sell_bot"):
+        _add_closed_from_db("BB Call Sell", t["symbol"], "SELL CE", t["entry_price"], t["exit_price"],
+                            t["quantity"], t["net_pnl"] if t.get("net_pnl") is not None else t["gross_pnl"],
+                            t["exit_reason"])
 
     # ── Nifty Trend Seller ─────────────────────────────────────────────────────
     state = _load(STATE_FILES["NIFTY_TS"])
@@ -3187,6 +3210,15 @@ def render_perf_journal_stats(bot_name: str | None):
     c[3].metric("Avg loss", _fmt_pnl(df.loc[df.pnl <= 0, "pnl"].mean() if loss else None))
     if not has_net:
         st.warning("net_pnl is not recorded for this bot — figures above are GROSS of brokerage/charges/slippage.")
+    from live_trading.shared.bot_registry import BOT_REGISTRY
+    from live_trading.shared.hurdle import hurdle_line
+    reg = next((b for b in BOT_REGISTRY if b["bot"] == bot_name), {})
+    first = str(df["entry_time"].dropna().min() if df["entry_time"].notna().any() else df["trade_date"].min())
+    if has_net and first[:4].isdigit():
+        st.caption(hurdle_line(float(df.pnl.sum()), reg.get("capital"), first, date.today()))
+    else:
+        st.caption(hurdle_line(0.0, None, "2000-01-01", date.today()).split(" Not scored")[0]
+                   + " Not scored: net P&L or trade dates are missing.")
     st.markdown("**Cumulative P&L**")
     cum = _pd.DataFrame({"cum": eq.values}, index=_pd.to_datetime(df["entry_time"], errors="coerce"))
     st.line_chart(cum, height=200)
@@ -3647,6 +3679,130 @@ def render_performance_hub():
 # ══════════════════════════════════════════════════════════════════════════════
 #  SECTION 3 — NIFTY BB OVERBOUGHT BOT
 # ══════════════════════════════════════════════════════════════════════════════
+
+def render_bb_ce_sell_panel(ltps: dict):
+    """10-lot paper forward test: sell NIFTY ATM CE on a 3-sigma 5-min band break."""
+    import sqlite3 as _sq
+    import pandas as _pd
+    BOT = "nifty_bb_ce_sell_bot"
+    state = _load(STATE_FILES.get("NIFTY_BB_CE")) or {}
+    st.markdown("## 🤖 Nifty BB Call Sell (retired)")
+    st.caption("Retired 2026-12-26 before its first session · below the 10% post-tax bar in 2020–2024 · "
+               "was built for 10 lots on paper")
+    (tab_over, tab_flow, tab_state, tab_research, tab_perf, tab_stats, tab_logs) = st.tabs(
+        ["📊 Overview", "🗺️ Strategy Flowchart", "🧠 Live Decision State", "📖 Research Findings",
+         "📈 Performance", "📒 Journal & stats", "📜 Logs"], on_change="rerun")
+    bb = state.get("bb_snapshot") or {}
+    trade = state.get("active_trade")
+    if tab_over.open:
+        with tab_over:
+            if not state:
+                st.info("The bot has not written any state yet.")
+            else:
+                net = state.get("cumulative_net")
+                c = st.columns(4)
+                c[0].metric("NIFTY", f"{state.get('nifty_ltp', 0):,.1f}")
+                c[1].metric("Closed trades", state.get("closed_trades") if state.get("closed_trades") is not None else "—")
+                c[2].metric("Cumulative net", _fmt_pnl(net) if net is not None else "unreadable")
+                c[3].metric("Last update", str(state.get("last_update", ""))[:19].replace("T", " "))
+                if net is not None and net <= -250000:
+                    st.error("Stop rule reached: the bot takes no new entries.")
+                if trade:
+                    ltp = ltps.get(trade["symbol"], trade["entry"])
+                    st.markdown(f"**Open:** SELL {trade['qty']} × `{trade['symbol']}` @ ₹{trade['entry']:.2f} · "
+                                f"LTP ₹{ltp:.2f} · target ₹{trade['target']:.2f} · stop ₹{trade['stop']:.2f} · "
+                                f"gross {_fmt_pnl((trade['entry'] - ltp) * trade['qty'])}")
+                else:
+                    st.caption("No open position.")
+            _render_today_trades_detail(_load_today_trades(BOT))
+    if tab_flow.open:
+        with tab_flow:
+            render_strategy_flowchart(
+                "NIFTY BB Call Sell — Execution Logic",
+                "Sell the ATM call when NIFTY closes above its 3σ upper band early in the session.",
+                [
+                    fc_start("☀️ Session Start"),
+                    fc_action("📚 Load 5-min NIFTY bars", "09:15–15:29 prices only · BB(30, 3σ)"),
+                    fc_action("⚡ On each completed 5-min bar"),
+                    fc_filter("Bar closes before 10:30?", "⏰ Outside window"),
+                    fc_filter("Close &gt; upper band?", "Within bands — wait"),
+                    fc_filter("Cumulative net above −₹2,50,000?", "Stop rule reached"),
+                    fc_filter("ATM CE premium ≥ ₹150?", "Premium too low"),
+                    fc_filter("No position open?", "Already in a trade"),
+                    fc_entry("📉 SELL ATM CE (≥ 2 days to expiry)", "MIS · 10 lots"),
+                    fc_exit("🎯 Premium ≤ 0.70× entry → EXIT"),
+                    fc_exit("🛑 Premium ≥ 2× entry → EXIT"),
+                    fc_exit("⏰ 15:14 → EXIT"),
+                ],
+            )
+    if tab_state.open:
+        with tab_state:
+            close, upper = bb.get("close", 0), bb.get("upper", 0)
+            above = bool(bb) and close > upper
+            in_win = _entry_window_open("09:15–10:30")
+            net = state.get("cumulative_net")
+            if trade:
+                ready = ("📌", "IN POSITION", "#7b61ff")
+            elif not in_win:
+                ready = ("⏸", "OUT OF WINDOW", "#94a3b8")
+            elif above:
+                ready = ("🟢", "Above the upper band", "#00c875")
+            else:
+                ready = ("🔍", "Within the bands", "#60a5fa")
+            render_decision_state(
+                state, key="bb_ce", updates_note="Updates every few seconds while the bot runs",
+                metrics=[("NIFTY", f"{state.get('nifty_ltp', 0):,.1f}"), ("5m bars", state.get("bars_loaded", 0)),
+                         ("Upper band", f"{upper:,.1f}" if upper else "—"),
+                         ("Close − upper", f"{close - upper:+.1f}" if bb else "—")],
+                filters=[("⏰", "Entry window", in_win, "bar closes before 10:30"),
+                         ("📊", "5m close above BB(30, 3σ)", above, f"{close:,.0f} vs {upper:,.0f}" if bb else "no bar"),
+                         ("📅", "Expiry resolved", bool(state.get("expiry")), state.get("expiry") or "—"),
+                         ("🛑", "Stop rule not reached", net is not None and net > -250000,
+                          _fmt_pnl(net) if net is not None else "record unreadable"),
+                         ("🔁", "No open position", not trade, "")],
+                readiness=ready)
+    if tab_research.open:
+        with tab_research:
+            path = Path.home() / "Developer/research/studies/nifty_bb_ob_replay/results_summary.md"
+            if path.exists():
+                st.markdown(path.read_text(encoding="utf-8"))
+            else:
+                st.warning(f"Research file not found: {path}")
+    if tab_perf.open:
+        with tab_perf:
+            _render_bot_performance_core(BOT)
+    if tab_stats.open:
+        with tab_stats:
+            render_perf_journal_stats(BOT)
+            try:
+                con = _sq.connect(LOGS_DIR / "performance.db", timeout=5)
+                d = _pd.read_sql_query("SELECT * FROM trades WHERE bot_name=? ORDER BY exit_time", con, params=(BOT,))
+                con.close()
+            except Exception as e:
+                st.info(f"Context breakdown unavailable: {e}")
+                d = _pd.DataFrame()
+            if not d.empty:
+                ctx = _pd.DataFrame([json.loads(x or "{}") for x in d["notes"]])
+                d = _pd.concat([d.reset_index(drop=True), ctx.drop(columns=[c for c in ctx if c in d], errors="ignore")],
+                               axis=1)
+                st.markdown("**Daily**")
+                st.dataframe(d.groupby("trade_date").agg(trades=("net_pnl", "size"), gross=("gross_pnl", "sum"),
+                                                        net=("net_pnl", "sum")).iloc[::-1], width="stretch")
+                for col, title in (("dte", "By days to expiry"), ("vix", "By India VIX"),
+                                   ("above_band_pts", "By points above the band")):
+                    if col in d:
+                        key = d[col] if col == "dte" else _pd.cut(d[col], 4)
+                        st.markdown(f"**{title}**")
+                        st.dataframe(d.groupby(key, observed=True)["net_pnl"].agg(["size", "mean", "sum"]).round(0),
+                                     width="stretch")
+                if "entry_slippage" in d:
+                    st.markdown("**Slippage, points per unit (positive = worse than the signal price)**")
+                    st.dataframe(d[["trade_date", "symbol", "entry_slippage", "exit_slippage"]].iloc[::-1],
+                                 hide_index=True, width="stretch")
+    if tab_logs.open:
+        with tab_logs:
+            render_bot_log_tab(BOT_LOG_DIR / "nifty_bb_ce_sell_bot.log")
+
 
 def render_bb_overbought_panel(ltps: dict):
     state = _load(STATE_FILES.get("NIFTY_BB_OB"))
@@ -15247,7 +15403,7 @@ def main():
 
     _GRP_OV  = ["🏠 Dashboard Overview", "🏭 Bot Fleet Status"]
     _GRP_OPT = [
-        "🤖 Nifty BB OB", "🤖 Nifty Trend Seller", "🤖 SENSEX Trend Seller",
+        "🤖 Nifty BB Call Sell", "🤖 Nifty BB OB", "🤖 Nifty Trend Seller", "🤖 SENSEX Trend Seller",
         "🤖 HTF PO3 Bot", "🤖 BNF BB Opening Candle",
         "🤖 BB Mean Reversion",
         # "🤖 HA Options Bot",  # RETIRED 2026-07-10
@@ -15289,6 +15445,7 @@ def main():
     # AND are not retired. Labels with no entry here (system/analytics/
     # non-bot items) always show.
     _NAV_LABEL_TO_BOT: dict[str, str] = {
+        "🤖 Nifty BB Call Sell":              "nifty_bb_ce_sell_bot",
         "🤖 Nifty BB OB":                     "nifty_bb_overbought_bot",
         "🤖 Nifty Trend Seller":              "nifty_trend_seller_bot",
         "🤖 SENSEX Trend Seller":             "sensex_trend_seller_bot",
@@ -15457,6 +15614,9 @@ def main():
         render_fleet_status()
 
     # ── Options Bots ────────────────────────────────────────────────────────
+    elif view == "🤖 Nifty BB Call Sell":
+        render_bb_ce_sell_panel(ltps)
+
     elif view == "🤖 Nifty BB OB":
         render_bb_overbought_panel(ltps)
 
