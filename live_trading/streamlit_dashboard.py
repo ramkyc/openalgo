@@ -2981,6 +2981,10 @@ _CSF_FLEET = [
      "SELECT COUNT(DISTINCT week_id) n, MIN(start_day) d0 FROM weeks",
      "SELECT COUNT(*) n, SUM(net_pnl) net FROM weeks WHERE status='DONE'",
      "data-gathering · ≥26 completed weeks · 10 lots"),
+    ("Triple Calendar (NIFTY)", "nifty_triple_calendar_paper", "NIFTY",
+     "SELECT COUNT(DISTINCT date) n, MIN(date) d0 FROM days",
+     "SELECT COUNT(*) n, SUM(net_pnl) net FROM positions WHERE status='CLOSED'",
+     "research rejected (OOS) · measuring fills · 10 lots × 3"),
     ("Open Strangle ±300 · rs20 stop", "nifty_open_strangle300_rs20", "NIFTY",
      "SELECT COUNT(*) n, MIN(date) d0 FROM sessions WHERE bot_name='nifty_open_strangle300_rs20' AND status<>'SKIPPED'",
      "SELECT COUNT(*) n, SUM(net_pnl) net FROM sessions WHERE bot_name='nifty_open_strangle300_rs20' AND status='CLOSED'",
@@ -13293,6 +13297,98 @@ def render_straddle_wing_panel(ltps: dict):
             render_bot_log_tab(SPIKE_FADE_LOGS / f"{BOT}.log", key=f"log_{BOT}")
 
 
+def render_triple_calendar_panel(ltps: dict):
+    """cs_fyers paper: NIFTY triple calendar (sell ~21 DTE, buy next weekly, three strikes), 10 lots each."""
+    import pandas as _pd
+    BOT = "nifty_triple_calendar_paper"
+    RS = Path("/Users/ramakrishna/Developer/research/studies/nifty_triple_calendar")
+    st.markdown("## 🤖 NIFTY Triple Calendar (paper)")
+    st.caption("Three calendars below, at and above spot (sell ~21 DTE, buy the next weekly), 10 lots each, entered on the week's "
+               "last trading day from 14:00 · exit at +10% of debit net of charges or 7 days before the short expiry · PAPER ONLY, "
+               "no order layer. The backtest REJECTED this strategy out of sample: this run measures real fills.")
+    state = _load(SPIKE_FADE_LOGS / f"{BOT}_state.json") or {}
+    tab_today, tab_strat, tab_stats, tab_research, tab_logs = st.tabs(
+        ["📊 Today", "🗺️ Strategy", "📒 Journal & stats", "📖 Research Findings", "📜 Logs"], on_change="rerun")
+    if tab_today.open:
+        with tab_today:
+            if not state:
+                st.warning("No state file yet — the bot has not run in the cs_fyers launcher.")
+            age = None
+            try:
+                age = (datetime.now() - datetime.fromisoformat(state.get("heartbeat_at", ""))).total_seconds()
+            except Exception:
+                pass
+            c = st.columns(4)
+            c[0].metric("Process phase", state.get("phase", "—"))
+            c[1].metric("Trade date", state.get("trade_date", "—"))
+            c[2].metric("Heartbeat", f"{int(age)}s ago" if age is not None else "—")
+            c[3].metric("Open trades", len(state.get("positions", [])))
+            if state.get("phase") == "RUNNING" and age is not None and age > 300:
+                st.error(f"RUNNING but the heartbeat is {int(age // 60)} minutes old.")
+            st.markdown("**Open trades**")
+            cols = ["trade_id", "strikes", "short_expiry", "long_expiry", "entry_ts", "debit_rs", "last_net", "max_net", "min_net",
+                    "spot", "vix", "margin_rs"]
+            op = [{k: p.get(k) for k in cols} for p in state.get("positions", [])]
+            if op:
+                st.dataframe(_pd.DataFrame(op), hide_index=True, width="stretch")
+                st.caption("`last_net` = net ₹ if closed at the last top-of-book quote. Target = 10% of `debit_rs`.")
+            else:
+                st.caption("Flat.")
+            ev = _paper_db(BOT, "SELECT ts, trade_id, kind, data FROM events ORDER BY id DESC LIMIT 15")
+            if ev:
+                st.markdown("**Recent events**"); st.dataframe(_pd.DataFrame(ev), hide_index=True, width="stretch")
+    if tab_strat.open:
+        with tab_strat:
+            st.markdown("""
+| Step | Rule |
+|---|---|
+| Entry | Week's last trading day, 14:00–15:15, when all six legs have a bid and ask |
+| Expiries | Sell 16–24 DTE (nearest 21), buy the one 5–9 days later |
+| Strikes | ATM nearest 100 (CE); lower PE and upper CE at spot ∓ (expected move + 0.8%) |
+| Size | 10 lots on each of the three calendars |
+| Fills | buy at ask, sell at bid, walking 5 depth levels |
+| Exit | net of charges ≥ 10% of debit, or short expiry − 7 days from 15:00. No price stop |
+| Overlap | one new trade a week; earlier ones stay open |
+
+`logs/nifty_triple_calendar_paper.KILL` blocks new entries only. Spec: `cs_fyers/SPEC_nifty_triple_calendar_paper.md`.
+""")
+    if tab_stats.open:
+        with tab_stats:
+            df = _pd.DataFrame(_paper_db(BOT, "SELECT * FROM positions WHERE status='CLOSED'"))
+            if not df.empty:
+                df["entry_date"] = df["date"]
+                df["date"] = df["exit_ts"].str[:10]
+                vix = _pd.to_numeric(df["vix"], errors="coerce")
+                df["vix_bucket"] = _pd.cut(vix, [0, 13, 16, 20, 100], labels=["<13", "13-16", "16-20", ">20"]).astype(str)
+            _journal_view(df, BOT, net="net_pnl", gross="gross_pnl",
+                          groups=[("exit_reason", "By exit reason"), ("vix_bucket", "By VIX at entry"), ("dte_short", "By short DTE"),
+                                  ("strike_shifts", "By strikes moved")],
+                          log_cols=["trade_id", "entry_ts", "exit_ts", "strikes", "short_expiry", "long_expiry", "lots", "qty", "spot",
+                                    "vix", "em", "debit_rs", "signal_debit_rs", "slippage_rs", "margin_rs", "exit_reason", "exit_stale",
+                                    "gross_pnl", "costs", "net_pnl", "ret_on_debit", "held_days"],
+                          net_note="Net = bid/ask(depth) fills minus modelled charges. Open trades are not counted.")
+            if not df.empty:
+                st.metric("Total slippage vs signal price", _fmt_pnl(-_pd.to_numeric(df["slippage_rs"], errors="coerce").sum()))
+            dy = _paper_db(BOT, "SELECT * FROM days ORDER BY date DESC LIMIT 60")
+            if dy:
+                st.markdown("**Daily record**"); st.dataframe(_pd.DataFrame(dy), hide_index=True, width="stretch")
+            legs = _paper_db(BOT, "SELECT * FROM trades ORDER BY entry_ts DESC, symbol LIMIT 120")
+            if legs:
+                with st.expander("Per-leg trades (latest 120)"):
+                    st.dataframe(_pd.DataFrame(legs), hide_index=True, width="stretch")
+    if tab_research.open:
+        with tab_research:
+            for fn in ("results_summary.md", "PREREG.md"):
+                with st.expander(fn, expanded=(fn == "results_summary.md")):
+                    try:
+                        st.markdown((RS / fn).read_text(encoding="utf-8"))
+                    except OSError:
+                        st.warning(f"Research file not found: {RS / fn}")
+    if tab_logs.open:
+        with tab_logs:
+            render_bot_log_tab(SPIKE_FADE_LOGS / f"{BOT}.log", key=f"log_{BOT}")
+
+
 def render_banknifty_atm_carry_sell_panel(ltps: dict):
     """cs_fyers paper: BANKNIFTY monthly ATM CE/PE short, 0.5x target / 2x stop, carried to expiry (R1-noadd frozen spec)."""
     import pandas as _pd
@@ -15549,7 +15645,7 @@ def main():
     _GRP_WK  = ["📅 NIFTY Iron Fly Weekly", "📅 SENSEX Iron Fly Weekly",
                 "📅 NIFTY EMA Spread", "📅 SENSEX EMA Spread",
                 "📅 BNF Trend Pullback Positional",  # multi-day, exits on next regime cross
-                "🤖 Straddle + Wing", "🤖 Iron Fly Positional TP",
+                "🤖 Triple Calendar", "🤖 Straddle + Wing", "🤖 Iron Fly Positional TP",
                 "🤖 NIFTY BTST Option Buying"]
     _GRP_MO  = ["📅 BANKNIFTY Iron Fly Monthly", "📆 Flat Blue Line Monthly",
                 "📆 BANKNIFTY EMA Spread", "📆 Put BWB", "🤖 BN ATM Carry Sell",
@@ -15814,6 +15910,8 @@ def main():
     elif view == "🤖 Straddle + Wing":
         render_straddle_wing_panel(ltps)
 
+    elif view == "🤖 Triple Calendar":
+        render_triple_calendar_panel(ltps)
     elif view == "🤖 Open Strangle ±300":
         render_nifty_open_strangle300_panel(ltps)
 
