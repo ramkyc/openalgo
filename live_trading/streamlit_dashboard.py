@@ -14797,7 +14797,10 @@ def render_iron_fly_pos_tp_panel(ltps: dict):
                                 "signal_credit, entry_credit, exit_cost, exit_reason, gross_pnl, costs, net_pnl, current_mtm "
                                 "FROM trades ORDER BY id DESC LIMIT 20")
             st.markdown("**Latest trades**")
-            st.dataframe(_pd.DataFrame(tr), hide_index=True, width="stretch") if tr else st.caption("No trades yet.")
+            if tr:
+                st.dataframe(_pd.DataFrame(tr), hide_index=True, width="stretch")
+            else:
+                st.caption("No trades yet.")
             ev = _paper_db(BOT, "SELECT ts, kind, data FROM events ORDER BY id DESC LIMIT 15")
             if ev:
                 st.markdown("**Decisions / events**")
