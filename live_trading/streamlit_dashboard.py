@@ -12984,7 +12984,7 @@ def render_range_lock_panel(ltps: dict):
     RS = Path("/Users/ramakrishna/Developer/research/studies/nifty_range_lock")
     st.markdown("## 🤖 NIFTY Range Lock")
     st.caption("Sells the ~₹16 call and put and buys the ~₹2 hedges at 09:35, every trading day · 1.5x stop per short · "
-               "day stop and profit lock · flat at 15:14. Paper or live is set on the 🎛️ Bot Controls page.")
+               "day stop and profit lock · flat at 15:14. Run it on paper, live, or both with the box above.")
     # one file for paper, one more per live account; show the newest day's
     states = [x for x in (_load(f) for f in sorted(SPIKE_FADE_LOGS.glob(f"{BOT}_state*.json"))) if x]
     latest = max((x.get("date", "") for x in states), default="")
@@ -15725,6 +15725,9 @@ def main():
     if view == "🏠 Dashboard Overview":
         st.subheader("🏠 Portfolio & System Overview")
     _render_portfolio_fragment(sym_exchange)
+
+    from live_trading.order_desk_page import render_page_switch
+    render_page_switch(view)          # Paper / Live box on the pages of bots that can place orders
 
     # ── View Routing ────────────────────────────────────────────────────────
     if view == "🏠 Dashboard Overview":

@@ -7,7 +7,10 @@ the limits and the journal.
 """
 from __future__ import annotations
 
+import importlib.util
 import os
+import sys
+from pathlib import Path
 
 import pandas as pd
 import requests
@@ -67,11 +70,120 @@ def _pin_box(status: dict, key: str) -> bool:
 
 
 # ── Bots: Paper / Live ───────────────────────────────────────────────────────
+MODE_NAMES = {"paper": "Paper", "live": "Live", "both": "Paper and Live"}
+MODE_BADGES = {"paper": "🟢 PAPER", "live": "🔴 LIVE", "both": "🔴 PAPER + LIVE"}
+TRADE_MODE_PY = Path("/Users/ramakrishna/Developer/cs_fyers/shared/trade_mode.py")
+PAGE_BOTS = {          # dashboard page -> bot with a live order path
+    "🤖 NIFTY Range Lock": "nifty_range_lock",
+    "🤖 NIFTY BTST Option Buying": "nifty_btst_option_buying",
+    "🤖 BANKNIFTY BTST Breakout": "banknifty_btst_breakout",
+    "🤖 Iron Fly Positional TP": "nifty_iron_fly_positional_tp",
+}
+
+
+def _where(m: dict, accounts: dict) -> str:
+    book = m.get("accounts") or [{"broker": m["broker"], "lots": m["lots"]}]
+    live = ", ".join(f"{accounts.get(r['broker'], r['broker'])} {r['lots']} lots" for r in book)
+    if m["mode"] == "live":
+        return live
+    n = m["max_lots"] if m["mode"] == "both" else m["lots"]
+    paper = f"{n} lot{'s' if n != 1 else ''} on paper"
+    return f"{paper}; live: {live}" if m["mode"] == "both" else paper
+
+
+def _switch_body(m: dict, status: dict, armed: bool) -> None:
+    accounts, bot = status["accounts"], m["bot"]
+    if m["error"]:
+        st.error(f"Switch file unreadable, so the bot stays on paper: {m['error']}")
+    if m["open_position"]:
+        st.warning(f"Cannot change now: {m['open_position']}.")
+    modes = ["paper", "live"] + (["both"] if m.get("both") else [])
+    mode = st.radio("Run as", modes, index=modes.index(m["mode"]), format_func=MODE_NAMES.get,
+                    horizontal=True, key=f"tm_m_{bot}")
+    if mode == "paper":
+        # paper needs no account; a multi-account bot goes back to its full paper size
+        picks = ([{"broker": m["brokers"][0], "lots": m["max_lots"]}] if m.get("multi")
+                 else [{"broker": m["broker"], "lots": m["lots"]}])
+    elif m.get("multi"):
+        st.caption("Tick each account for live orders and set its lots."
+                   + (f" The paper book runs beside them at {m['max_lots']} lots." if mode == "both" else ""))
+        current = {r["broker"]: r["lots"] for r in m["accounts"]} if m["mode"] != "paper" else {}
+        picks = []
+        for account in m["brokers"]:
+            c1, c2 = st.columns([3, 1])
+            on = c1.checkbox(accounts.get(account, account), account in current, key=f"tm_on_{bot}_{account}")
+            lots = c2.number_input("Lots", 1, m["max_lots"], current.get(account, m["max_lots"]),
+                                   key=f"tm_l_{bot}_{account}", disabled=not on, label_visibility="collapsed")
+            if on:
+                picks.append({"broker": account, "lots": int(lots)})
+    else:
+        c1, c2 = st.columns(2)
+        broker = c1.selectbox("Account", m["brokers"], index=m["brokers"].index(m["broker"]),
+                              format_func=lambda a: accounts.get(a, a), key=f"tm_b_{bot}")
+        lots = c2.number_input("Lots", 1, m["max_lots"], m["lots"], key=f"tm_l_{bot}",
+                               disabled=not m["lots_editable"])
+        picks = [{"broker": broker, "lots": int(lots)}]
+
+    ready, confirm = bool(picks), ""
+    if mode != "paper":
+        untested = [accounts.get(r["broker"], r["broker"]) for r in picks if r["broker"] not in status["tested"]]
+        if untested:
+            st.info("Not yet passed the one-lot test on the Order Desk page (needed to go live): "
+                    + ", ".join(untested))
+        confirm = st.text_input(f"To send real orders, type: LIVE {bot}", key=f"tm_c_{bot}")
+        ready = ready and armed and not untested and confirm.strip() == f"LIVE {bot}"
+    if st.button(f"Set to {MODE_NAMES[mode]}", key=f"tm_apply_{bot}",
+                 disabled=not ready or bool(m["open_position"]), type="primary"):
+        _, err = _call("POST", "/mode", body={"bot": bot, "mode": mode, **picks[0], "accounts": picks,
+                                             "confirm": confirm, "token": st.session_state.get("od_token")})
+        if err:
+            st.error(err)
+        else:
+            st.rerun()
+
+
+def _saved_mode(bot: str) -> str:
+    """The switch as saved on disk, for when the order desk is not running."""
+    name = "cs_trade_mode"
+    spec = importlib.util.spec_from_file_location(name, TRADE_MODE_PY)
+    module = importlib.util.module_from_spec(spec)
+    sys.modules[name] = module
+    spec.loader.exec_module(module)
+    chosen = module.read(bot)
+    return MODE_BADGES[chosen.mode] if chosen else "not set yet (paper unless the bot's .env says otherwise)"
+
+
+def render_page_switch(view: str) -> None:
+    """The Paper / Live box at the top of a bot's own page. Pages of other bots are left alone."""
+    bot = PAGE_BOTS.get(view)
+    if not bot:
+        return
+    status, err = _call("GET", "/status", params={"token": st.session_state.get("od_token", "")})
+    modes, err2 = (None, err) if err else _call("GET", "/modes")
+    m = next((x for x in modes or [] if x["bot"] == bot), None)
+    with st.container(border=True):
+        if not m:
+            try:
+                saved = _saved_mode(bot)
+            except Exception as e:  # noqa: BLE001
+                saved = f"unreadable ({type(e).__name__})"
+            st.markdown(f"**Paper / Live:** {saved}")
+            st.caption(f"To change it, start the order desk ({err2 or 'it does not list this bot; restart it'}):")
+            st.code("cd ~/Developer/cs_fyers && uv run python -m order_desk.main", language="bash")
+            return
+        st.markdown(f"**{MODE_BADGES[m['mode']]}** · {_where(m, status['accounts'])}")
+        with st.expander("Change Paper / Live"):
+            st.caption("Range Lock reads the switch at 09:35. " if bot == "nifty_range_lock" else
+                       "This bot reads the switch when it starts; if it is already running today, "
+                       "the change applies from its next start.")
+            _switch_body(m, status, _pin_box(status, f"page_{bot}"))
+
+
 def render_trade_mode_control() -> None:
     st.markdown("### 🔀 Paper / Live")
-    st.caption("Only bots with a real order path are listed; every other bot is paper by construction. "
-               "A change applies the next time the bot starts or takes a new trade, and never while it holds "
-               "a position. Going live needs the PIN and the typed confirmation.")
+    st.caption("Only bots with a real order path are listed. The same switch is on each listed bot's own page. "
+               "Nothing changes while the bot holds a position. Sending real orders needs the PIN and the "
+               "typed confirmation.")
     status = _status()
     if not status:
         return
@@ -79,58 +191,10 @@ def render_trade_mode_control() -> None:
     if err:
         st.error(err)
         return
-    accounts = status["accounts"]
     armed = _pin_box(status, "modes")
     for m in modes:
-        bot, live = m["bot"], m["mode"] == "live"
-        note = f" · from {m['source']}" if m["source"] != "switch" else f" · set {m['set_at'][:16]}"
-        book = m.get("accounts") or [{"broker": m["broker"], "lots": m["lots"]}]
-        where = ", ".join(f"{accounts.get(r['broker'], r['broker'])} {r['lots']} lots" for r in book)
-        title = f"{'🔴 LIVE' if live else '🟢 PAPER'} · {m['label']} · {where}{note}"
-        with st.expander(title):
-            if m["error"]:
-                st.error(f"Switch file unreadable, so the bot stays on paper: {m['error']}")
-            if m["open_position"]:
-                st.warning(f"Cannot change now: {m['open_position']}.")
-            if m.get("multi"):
-                st.caption("Tick each account and set its lots. Live places one trade per ticked account; "
-                           "paper stays a single trade at the first ticked account's lots.")
-                current = {r["broker"]: r["lots"] for r in book}
-                picks = []
-                for account in m["brokers"]:
-                    c1, c2 = st.columns([3, 1])
-                    on = c1.checkbox(accounts.get(account, account), account in current, key=f"tm_on_{bot}_{account}")
-                    lots = c2.number_input("Lots", 1, m["max_lots"], current.get(account, m["max_lots"]),
-                                           key=f"tm_l_{bot}_{account}", disabled=not on,
-                                           label_visibility="collapsed")
-                    if on:
-                        picks.append({"broker": account, "lots": int(lots)})
-            else:
-                c1, c2 = st.columns(2)
-                broker = c1.selectbox("Account", m["brokers"], index=m["brokers"].index(m["broker"]),
-                                      format_func=lambda a: accounts.get(a, a), key=f"tm_b_{bot}")
-                lots = c2.number_input("Lots", 1, m["max_lots"], m["lots"], key=f"tm_l_{bot}",
-                                       disabled=not m["lots_editable"])
-                picks = [{"broker": broker, "lots": int(lots)}]
-            untested = [accounts.get(r["broker"], r["broker"]) for r in picks if r["broker"] not in status["tested"]]
-            if untested:
-                st.info("Not yet passed the one-lot test on the Order Desk page (needed to go live): "
-                        + ", ".join(untested))
-            confirm = st.text_input(f"To go live, type: LIVE {bot}", key=f"tm_c_{bot}")
-            b1, b2 = st.columns(2)
-            first = picks[0] if picks else {"broker": m["broker"], "lots": m["lots"]}
-            body = {"bot": bot, **first, "accounts": picks, "confirm": confirm,
-                    "token": st.session_state.get("od_token")}
-            go_live = b1.button("Go LIVE", key=f"tm_live_{bot}",
-                                disabled=not (armed and picks and confirm.strip() == f"LIVE {bot}") or untested != []
-                                or bool(m["open_position"]))
-            to_paper = b2.button("Set to Paper", key=f"tm_paper_{bot}", disabled=not picks or bool(m["open_position"]))
-            if go_live or to_paper:
-                _, err = _call("POST", "/mode", body={**body, "mode": "live" if go_live else "paper"})
-                if err:
-                    st.error(err)
-                else:
-                    st.rerun()
+        with st.expander(f"{MODE_BADGES[m['mode']]} · {m['label']} · {_where(m, status['accounts'])}"):
+            _switch_body(m, status, armed)
 
 
 # ── Order ticket ─────────────────────────────────────────────────────────────
