@@ -2989,6 +2989,10 @@ _CSF_FLEET = [
      "SELECT COUNT(*) n, MIN(date) d0 FROM sessions WHERE bot_name='nifty_open_strangle300_leg75' AND status<>'SKIPPED'",
      "SELECT COUNT(*) n, SUM(net_pnl) net FROM sessions WHERE bot_name='nifty_open_strangle300_leg75' AND status='CLOSED'",
      "09:15:30 · per-leg 1.75x stop · 10 lots/leg · review ≥20 sessions"),
+    ("Range Lock (NIFTY)", "nifty_range_lock", "NIFTY",
+     "SELECT COUNT(*) n, MIN(date) d0 FROM sessions WHERE bot_name='nifty_range_lock'",
+     "SELECT COUNT(*) n, SUM(net_pnl) net FROM sessions WHERE bot_name='nifty_range_lock' AND status='TRADED'",
+     "09:35 hedged short strangle · 10 lots · paper first, review ≥20 sessions"),
     ("BN ATM Carry Sell", "banknifty_atm_carry_sell_paper", "BANKNIFTY",
      "SELECT COUNT(DISTINCT date) n, MIN(date) d0 FROM days",
      "SELECT COUNT(*) n, SUM(net_pnl) net FROM cycles WHERE status='CLOSED'",
@@ -12973,6 +12977,74 @@ def _journal_view(df, key: str, net: str, gross: str | None = None, date_col: st
     st.download_button("⬇️ CSV", show.to_csv(index=False).encode(), file_name=f"{key}_journal.csv", key=f"jcsv_{key}")
 
 
+def render_range_lock_panel(ltps: dict):
+    """cs_fyers: NIFTY Range Lock (09:35 short strangle with far hedges), paper or live by the Paper / Live switch."""
+    import pandas as _pd
+    BOT = "nifty_range_lock"
+    RS = Path("/Users/ramakrishna/Developer/research/studies/nifty_range_lock")
+    st.markdown("## 🤖 NIFTY Range Lock")
+    st.caption("Sells the ~₹16 call and put and buys the ~₹2 hedges at 09:35, every trading day · 1.5x stop per short · "
+               "day stop and profit lock · flat at 15:14. Paper or live is set on the 🎛️ Bot Controls page.")
+    state = _load(SPIKE_FADE_LOGS / f"{BOT}_state.json") or {}
+    tab_today, tab_stats, tab_research, tab_logs = st.tabs(
+        ["📊 Today", "📒 Journal & stats", "📖 Research Findings", "📜 Logs"], on_change="rerun")
+    if tab_today.open:
+        with tab_today:
+            if not state:
+                st.warning("No state file yet: the bot has not run.")
+            c = st.columns(4)
+            c[0].metric("Mode", state.get("mode", "—")); c[1].metric("Phase", state.get("phase", "—"))
+            c[2].metric("Trade date", state.get("date", "—")); c[3].metric("Broker", state.get("broker", "—"))
+            if state.get("reason"):
+                st.info(state["reason"])
+            if state.get("phase") == "HALTED":
+                st.error("HALTED: check the broker's positions by hand.")
+            legs = [{"leg": k, **v} for k, v in (state.get("legs") or {}).items()]
+            if legs:
+                st.dataframe(_pd.DataFrame(legs), hide_index=True, width="stretch")
+            ev = _paper_db(BOT, "SELECT ts, kind, data FROM events ORDER BY id DESC LIMIT 20")
+            if ev:
+                st.markdown("**Recent events**"); st.dataframe(_pd.DataFrame(ev), hide_index=True, width="stretch")
+    if tab_stats.open:
+        with tab_stats:
+            mode = st.radio("Book", ["PAPER", "LIVE"], horizontal=True, key="rl_book")
+            df = _pd.DataFrame(_paper_db(BOT, "SELECT * FROM sessions WHERE status='TRADED' AND mode=?", (mode,)))
+            if not df.empty:
+                vix = _pd.to_numeric(df["vix"], errors="coerce")
+                df["vix_bucket"] = _pd.cut(vix, [0, 13, 16, 20, 100], labels=["<13", "13-16", "16-20", ">20"]).astype(str)
+                from live_trading.shared.hurdle import hurdle_line
+                st.caption(hurdle_line(float(df["net_pnl"].sum()), 2_000_000, str(df["date"].min()), date.today())
+                           + " Capital assumed: ₹20L for 10 lots.")
+            _journal_view(df, f"{BOT}_{mode}", net="net_pnl", gross="gross_pnl",
+                          groups=[("reason", "By exit reason"), ("dte", "By DTE"), ("expiry_day", "Expiry day"),
+                                  ("legs_stopped", "By shorts stopped"), ("vix_bucket", "By VIX at entry")],
+                          log_cols=["date", "broker", "lots", "expiry", "dte", "spot", "vix", "legs_stopped",
+                                    "max_mark_pts", "min_mark_pts", "armed", "reason", "gross_pnl", "costs", "net_pnl"],
+                          net_note="One row per day (four legs together). Net = fills minus modelled charges.")
+            legs = _paper_db(BOT, "SELECT * FROM trades WHERE mode=? ORDER BY date DESC, leg LIMIT 200", (mode,))
+            if legs:
+                lf = _pd.DataFrame(legs)
+                st.metric("Total slippage vs signal price",
+                          _fmt_pnl(-_pd.to_numeric(lf["slippage_rs"], errors="coerce").sum()))
+                with st.expander("Per-leg trades (latest 200)"):
+                    st.dataframe(lf, hide_index=True, width="stretch")
+            skipped = _paper_db(BOT, "SELECT date, status, reason FROM sessions WHERE status<>'TRADED' AND mode=? "
+                                     "ORDER BY date DESC LIMIT 60", (mode,))
+            if skipped:
+                st.markdown("**Skipped days**"); st.dataframe(_pd.DataFrame(skipped), hide_index=True, width="stretch")
+    if tab_research.open:
+        with tab_research:
+            for fn in ("results_summary.md", "BOT_PLAN.md"):
+                with st.expander(fn, expanded=(fn == "results_summary.md")):
+                    try:
+                        st.markdown((RS / fn).read_text(encoding="utf-8"))
+                    except OSError:
+                        st.warning(f"Research file not found: {RS / fn}")
+    if tab_logs.open:
+        with tab_logs:
+            render_bot_log_tab(SPIKE_FADE_LOGS / f"{BOT}.log", key=f"log_{BOT}")
+
+
 def render_expiry_straddle_sell_panel(ltps: dict):
     """cs_fyers paper: expiry-day short straddle (09:16 entry, SL 20% on quote-polled mid)."""
     import pandas as _pd
@@ -15440,7 +15512,7 @@ def main():
         "🤖 NIFTY ATM Straddle Scalp", "🤖 ATM POC Reversion",
         "🤖 Straddle Spike-Fade", "🤖 Structure Sell", "🤖 FVG Reversal", "🤖 EMA Cross Sell",
         "🤖 VWAP RSI Div Sell", "🤖 Straddle Scalp (cs_fyers)", "🤖 Time-Value Seller",
-        "🤖 Nifty ICT FVG Sweep", "🤖 Expiry Straddle Sell", "🤖 Open Strangle ±300", "🤖 Open Estimate", "🤖 Open Pair (cs_fyers)", "🤖 BANKNIFTY BB (crk)",
+        "🤖 Nifty ICT FVG Sweep", "🤖 NIFTY Range Lock", "🤖 Expiry Straddle Sell", "🤖 Open Strangle ±300", "🤖 Open Estimate", "🤖 Open Pair (cs_fyers)", "🤖 BANKNIFTY BB (crk)",
         "🤖 NIFTY Expiry Hourly Straddle",
     ]
     # _GRP_OPT = DAY TRADING bots only (flat by EOD). Positional bots (held
@@ -15467,7 +15539,7 @@ def main():
     _GRP_MO  = ["📅 BANKNIFTY Iron Fly Monthly", "📆 Flat Blue Line Monthly",
                 "📆 BANKNIFTY EMA Spread", "📆 Put BWB", "🤖 BN ATM Carry Sell",
                 "🤖 BANKNIFTY BTST Breakout"]
-    _GRP_SYS = ["⚙️ Infrastructure", "🎛️ Bot Controls"]
+    _GRP_SYS = ["⚙️ Infrastructure", "🎛️ Bot Controls", "🧾 Order Desk"]
     _GRP_ANA = ["📊 Performance Hub"]
 
     # Nav label -> bot_registry.py "bot" key, so we can filter each bot nav
@@ -15804,7 +15876,17 @@ def main():
         render_heartbeats()
 
     elif view == "🎛️ Bot Controls":
+        from live_trading.order_desk_page import render_trade_mode_control
+        render_trade_mode_control()
+        st.markdown("---")
         render_bot_controls()
+
+    elif view == "🧾 Order Desk":
+        from live_trading.order_desk_page import render_order_desk
+        render_order_desk()
+
+    elif view == "🤖 NIFTY Range Lock":
+        render_range_lock_panel(ltps)
 
     # ── Analytics ────────────────────────────────────────────────────────────
     elif view == "📊 Performance Hub":
