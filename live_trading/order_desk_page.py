@@ -134,25 +134,32 @@ def render_trade_mode_control() -> None:
 
 
 # ── Order ticket ─────────────────────────────────────────────────────────────
-def _leg_inputs(i: int) -> dict | None:
+def _leg_inputs(i: int, kind: str) -> dict | None:
     c = st.columns([2, 2.2, 2, 1.6, 1.6, 2])
-    underlying = c[0].selectbox("Underlying", ["NIFTY", "BANKNIFTY"], key=f"od_u_{i}")
-    expiries, err = _call("GET", "/expiries", params={"underlying": underlying})
-    if err or not expiries:
-        st.error(err or "no expiries")
-        return None
-    expiry = c[1].selectbox("Expiry", expiries, key=f"od_e_{i}")
-    step = 50 if underlying == "NIFTY" else 100
-    strike = c[2].number_input("Strike", 0, 200000, 0, step, key=f"od_k_{i}")
-    opt = c[3].radio("CE/PE", ["CE", "PE"], key=f"od_o_{i}", horizontal=True)
+    expiry, strike, opt = "", 0, "EQ"
+    if kind == "Stock":
+        underlying = c[0].text_input("NSE symbol", key=f"od_sym_{i}", placeholder="SBIN").strip().upper()
+    else:
+        underlying = c[0].selectbox("Underlying", ["NIFTY", "BANKNIFTY"], key=f"od_u_{i}")
+        opt = "FUT"
+        expiries, err = _call("GET", "/expiries", params={"underlying": underlying,
+                                                          "kind": "FUT" if kind == "Future" else "OPT"})
+        if err or not expiries:
+            st.error(err or "no expiries")
+            return None
+        expiry = c[1].selectbox("Expiry", expiries, key=f"od_e_{kind}_{i}")
+    if kind == "Option":
+        step = 50 if underlying == "NIFTY" else 100
+        strike = int(c[2].number_input("Strike", 0, 200000, 0, step, key=f"od_k_{i}"))
+        opt = c[3].radio("CE/PE", ["CE", "PE"], key=f"od_o_{i}", horizontal=True)
     side = c[4].radio("Side", ["BUY", "SELL"], key=f"od_s_{i}")
-    price = c[5].number_input("Limit price", 0.0, 100000.0, 0.0, 0.05, key=f"od_p_{i}", format="%.2f")
-    if strike:
-        q, err = _call("GET", "/quote", params={"underlying": underlying, "expiry": expiry, "strike": int(strike),
-                                                "opt": opt})
-        st.caption(err or f"last {q['ltp']} · bid {q['bid']} · ask {q['ask']} · lot {q['lot_size']}")
-    return {"underlying": underlying, "expiry": expiry, "strike": int(strike), "opt": opt, "side": side,
-            "price": price}
+    price = c[5].number_input("Limit price", 0.0, 1000000.0, 0.0, 0.05, key=f"od_p_{kind}_{i}", format="%.2f")
+    leg = {"underlying": underlying, "expiry": expiry, "strike": strike, "opt": opt, "side": side, "price": price}
+    if not underlying or (kind == "Option" and not strike):
+        return None
+    q, err = _call("GET", "/quote", params={k: leg[k] for k in ("underlying", "expiry", "strike", "opt")})
+    st.caption(err or f"last {q['ltp']} · bid {q['bid']} · ask {q['ask']} · lot {q['lot_size']}")
+    return leg
 
 
 def _preview(ticket: dict) -> None:
@@ -175,10 +182,12 @@ def _show_preview(status: dict) -> None:
                                           "lot_size"]], hide_index=True, width="stretch")
     for msg in p["problems"]:
         st.error(msg)
+    stock = p["legs"][0]["opt"] == "EQ"
     for a in p["accounts"]:
         qty = a["lots"] * p["legs"][0]["lot_size"]
         money = f" · funds ₹{a['funds']:,.0f}, rough need ₹{a.get('need', 0):,.0f}" if a["funds"] is not None else ""
-        line = f"**{a['label']}** · {a['lots']} lots ({qty} qty per leg){money}"
+        size = f"{a['lots']} shares" if stock else f"{a['lots']} lots ({qty} qty per leg)"
+        line = f"**{a['label']}** · {size}{money}"
         if a["problems"]:
             st.error(f"{line} — will be skipped: {'; '.join(a['problems'])}")
         else:
@@ -279,8 +288,8 @@ def _books(status: dict) -> None:
 
 def render_order_desk() -> None:
     st.markdown("## 🧾 Order Desk")
-    st.caption("Index option limit orders to the accounts you tick, as intraday orders. Buy legs go first. "
-               "Paper is the default and needs no PIN.")
+    st.caption("Limit orders on index options, index futures and NSE stocks to the accounts you tick, as intraday "
+               "orders. Buy legs go first. Paper is the default and needs no PIN.")
     status = _status()
     if not status:
         return
@@ -297,20 +306,24 @@ def render_order_desk() -> None:
     accounts, tested = status["accounts"], status["tested"]
     mode = st.radio("Mode", ["paper", "live"], horizontal=True, key="od_mode",
                     format_func=lambda m: "🟢 Paper" if m == "paper" else "🔴 Live")
-    n = st.number_input("Legs", 1, status["limits"]["max_legs"], 1, key="od_n")
-    legs = [_leg_inputs(i) for i in range(int(n))]
-    st.markdown("**Accounts and lots**")
+    k1, k2 = st.columns([3, 1])
+    kind = k1.radio("Instrument", ["Option", "Future", "Stock"], horizontal=True, key="od_kind")
+    n = k2.number_input("Legs", 1, status["limits"]["max_legs"], 1, key="od_n")
+    stock = kind == "Stock"
+    legs = [_leg_inputs(i, kind) for i in range(int(n))]
+    st.markdown("**Accounts and shares**" if stock else "**Accounts and lots**")
+    cap = status["limits"]["max_shares_per_leg" if stock else "max_lots_per_leg"]
     picks = []
     for account, label in accounts.items():
         c = st.columns([3, 2, 5])
         on = c[0].checkbox(label, key=f"od_a_{account}")
-        lots = c[1].number_input("Lots", 1, status["limits"]["max_lots_per_leg"], 1, key=f"od_al_{account}",
-                                 label_visibility="collapsed")
+        lots = c[1].number_input("Shares" if stock else "Lots", 1, cap, 1,
+                                 key=f"od_a{'s' if stock else 'l'}_{account}", label_visibility="collapsed")
         c[2].caption(f"tested {tested[account]}" if account in tested
                      else "live: one-lot, one-leg test only until marked good")
         if on:
             picks.append({"account": account, "lots": int(lots)})
-    ok = all(leg and leg["strike"] and leg["price"] > 0 for leg in legs) and picks
+    ok = all(leg and leg["price"] > 0 for leg in legs) and picks
     if st.button("Preview", disabled=not ok, key="od_prev"):
         _preview({"mode": mode, "legs": legs, "accounts": picks})
     _show_preview(status)
