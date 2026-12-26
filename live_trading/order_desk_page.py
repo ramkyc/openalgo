@@ -42,7 +42,7 @@ def _status():
     return status
 
 
-def _pin_box(status: dict, key: str) -> bool:
+def _pin_box(status: dict, key: str, scope: str = "app") -> bool:
     """Show the arming state and PIN entry. True when this browser session is armed."""
     left = status["armed_secs"]
     if left:
@@ -51,7 +51,7 @@ def _pin_box(status: dict, key: str) -> bool:
         if c2.button("Disarm", key=f"disarm_{key}"):
             _call("POST", "/disarm")
             st.session_state.pop("od_token", None)
-            st.rerun()
+            st.rerun(scope=scope)
         return True
     if not status["pin_set"]:
         st.info("No PIN yet, so nothing can go live. Set one in a terminal:")
@@ -65,13 +65,15 @@ def _pin_box(status: dict, key: str) -> bool:
                 st.error(err)
             else:
                 st.session_state["od_token"] = data["token"]
-                st.rerun()
+                st.rerun(scope=scope)
     return False
 
 
 # ── Bots: Paper / Live ───────────────────────────────────────────────────────
 MODE_NAMES = {"paper": "Paper", "live": "Live", "both": "Paper and Live"}
 MODE_BADGES = {"paper": "🟢 PAPER", "live": "🔴 LIVE", "both": "🔴 PAPER + LIVE"}
+SIDEBAR_MARKS = {"paper": "🟢 P", "live": "🔴 L", "both": "🔴 P+L"}
+UNKNOWN_MARK = "⚪ ?"      # nothing set, and the bot's .env could say live
 TRADE_MODE_PY = Path("/Users/ramakrishna/Developer/cs_fyers/shared/trade_mode.py")
 PAGE_BOTS = {          # dashboard page -> bot with a live order path
     "🤖 NIFTY Range Lock": "nifty_range_lock",
@@ -95,7 +97,7 @@ def _where(m: dict, accounts: dict) -> str:
     return f"{paper}; live: {live}" if m["mode"] == "both" else paper
 
 
-def _switch_body(m: dict, status: dict, armed: bool) -> None:
+def _switch_body(m: dict, status: dict, armed: bool, k: str = "tm") -> None:
     accounts, bot = status["accounts"], m["bot"]
     if m["error"]:
         st.error(f"Switch file unreadable, so the bot stays on paper: {m['error']}")
@@ -107,7 +109,7 @@ def _switch_body(m: dict, status: dict, armed: bool) -> None:
                    + (" Only the winged variant (0916F) is copied, with a 2x stop on each short."
                       if bot == "expiry_straddle_sell_paper" else ""))
     mode = st.radio("Run as", modes, index=modes.index(m["mode"]), format_func=MODE_NAMES.get,
-                    horizontal=True, key=f"tm_m_{bot}")
+                    horizontal=True, key=f"{k}_m_{bot}")
     if mode == "paper":
         # paper needs no account; a multi-account bot goes back to its full paper size
         picks = ([{"broker": m["brokers"][0], "lots": m["max_lots"]}] if m.get("multi")
@@ -119,16 +121,16 @@ def _switch_body(m: dict, status: dict, armed: bool) -> None:
         picks = []
         for account in m["brokers"]:
             c1, c2 = st.columns([3, 1])
-            on = c1.checkbox(accounts.get(account, account), account in current, key=f"tm_on_{bot}_{account}")
+            on = c1.checkbox(accounts.get(account, account), account in current, key=f"{k}_on_{bot}_{account}")
             lots = c2.number_input("Lots", 1, m["max_lots"], current.get(account, m["max_lots"]),
-                                   key=f"tm_l_{bot}_{account}", disabled=not on, label_visibility="collapsed")
+                                   key=f"{k}_l_{bot}_{account}", disabled=not on, label_visibility="collapsed")
             if on:
                 picks.append({"broker": account, "lots": int(lots)})
     else:
         c1, c2 = st.columns(2)
         broker = c1.selectbox("Account", m["brokers"], index=m["brokers"].index(m["broker"]),
-                              format_func=lambda a: accounts.get(a, a), key=f"tm_b_{bot}")
-        lots = c2.number_input("Lots", 1, m["max_lots"], m["lots"], key=f"tm_l_{bot}",
+                              format_func=lambda a: accounts.get(a, a), key=f"{k}_b_{bot}")
+        lots = c2.number_input("Lots", 1, m["max_lots"], m["lots"], key=f"{k}_l_{bot}",
                                disabled=not m["lots_editable"])
         picks = [{"broker": broker, "lots": int(lots)}]
 
@@ -138,9 +140,9 @@ def _switch_body(m: dict, status: dict, armed: bool) -> None:
         if untested:
             st.info("Not yet passed the one-lot test on the Order Desk page (needed to go live): "
                     + ", ".join(untested))
-        confirm = st.text_input(f"To send real orders, type: LIVE {bot}", key=f"tm_c_{bot}")
+        confirm = st.text_input(f"To send real orders, type: LIVE {bot}", key=f"{k}_c_{bot}")
         ready = ready and armed and not untested and confirm.strip() == f"LIVE {bot}"
-    if st.button(f"Set to {MODE_NAMES[mode]}", key=f"tm_apply_{bot}",
+    if st.button(f"Set to {MODE_NAMES[mode]}", key=f"{k}_apply_{bot}",
                  disabled=not ready or bool(m["open_position"]), type="primary"):
         _, err = _call("POST", "/mode", body={"bot": bot, "mode": mode, **picks[0], "accounts": picks,
                                              "confirm": confirm, "token": st.session_state.get("od_token")})
@@ -150,17 +152,59 @@ def _switch_body(m: dict, status: dict, armed: bool) -> None:
             st.rerun()
 
 
-def _saved_mode(bot: str) -> str:
-    """The switch as saved on disk, for when the order desk is not running."""
+def _trade_mode():
+    """cs_fyers' switch module, loaded by path: the two repos share no package."""
     name = "cs_trade_mode"
     spec = importlib.util.spec_from_file_location(name, TRADE_MODE_PY)
     module = importlib.util.module_from_spec(spec)
     sys.modules[name] = module
     spec.loader.exec_module(module)
+    return module
+
+
+def _saved_mode(bot: str) -> str:
+    """The switch as saved on disk, for when the order desk is not running."""
+    module = _trade_mode()
     chosen = module.read(bot)
     if not chosen and module.REGISTRY[bot].get("mirror"):
         return "paper book only (no live copy set)"
     return MODE_BADGES[chosen.mode] if chosen else "not set yet (paper unless the bot's .env says otherwise)"
+
+
+def sidebar_mark(bot: str) -> str:
+    """Short mode mark for the menu, read from disk so it needs no order desk."""
+    try:
+        module = _trade_mode()
+        chosen = module.read(bot)
+        if chosen:
+            return SIDEBAR_MARKS[chosen.mode]
+        return SIDEBAR_MARKS["paper"] if module.REGISTRY[bot].get("mirror") else UNKNOWN_MARK
+    except Exception:  # noqa: BLE001
+        return UNKNOWN_MARK
+
+
+def _switch_panel(bot: str, key: str, scope: str = "app", folded: bool = True) -> None:
+    """One bot's current mode and the controls to change it (page box and sidebar popup)."""
+    status, err = _call("GET", "/status", params={"token": st.session_state.get("od_token", "")})
+    modes, err2 = (None, err) if err else _call("GET", "/modes")
+    m = next((x for x in modes or [] if x["bot"] == bot), None)
+    if not m:
+        try:
+            saved = _saved_mode(bot)
+        except Exception as e:  # noqa: BLE001
+            saved = f"unreadable ({type(e).__name__})"
+        st.markdown(f"**Paper / Live:** {saved}")
+        st.caption(f"To change it, start the order desk ({err2 or 'it does not list this bot; restart it'}):")
+        st.code("cd ~/Developer/cs_fyers && uv run python -m order_desk.main", language="bash", wrap_lines=True)
+        return
+    st.markdown(f"**{MODE_BADGES[m['mode']]}** · {_where(m, status['accounts'])}")
+    with st.expander("Change Paper / Live") if folded else st.container():
+        st.caption("Range Lock reads the switch at 09:35. " if bot == "nifty_range_lock" else
+                   "This bot reads the switch at each entry. An open live trade is finished either way."
+                   if m.get("mirror") else
+                   "This bot reads the switch when it starts; if it is already running today, "
+                   "the change applies from its next start.")
+        _switch_body(m, status, _pin_box(status, key, scope), "pop" if scope == "fragment" else "tm")
 
 
 def render_page_switch(view: str) -> None:
@@ -168,27 +212,17 @@ def render_page_switch(view: str) -> None:
     bot = PAGE_BOTS.get(view)
     if not bot:
         return
-    status, err = _call("GET", "/status", params={"token": st.session_state.get("od_token", "")})
-    modes, err2 = (None, err) if err else _call("GET", "/modes")
-    m = next((x for x in modes or [] if x["bot"] == bot), None)
     with st.container(border=True):
-        if not m:
-            try:
-                saved = _saved_mode(bot)
-            except Exception as e:  # noqa: BLE001
-                saved = f"unreadable ({type(e).__name__})"
-            st.markdown(f"**Paper / Live:** {saved}")
-            st.caption(f"To change it, start the order desk ({err2 or 'it does not list this bot; restart it'}):")
-            st.code("cd ~/Developer/cs_fyers && uv run python -m order_desk.main", language="bash")
-            return
-        st.markdown(f"**{MODE_BADGES[m['mode']]}** · {_where(m, status['accounts'])}")
-        with st.expander("Change Paper / Live"):
-            st.caption("Range Lock reads the switch at 09:35. " if bot == "nifty_range_lock" else
-                       "This bot reads the switch at each entry. An open live trade is finished either way."
-                       if m.get("mirror") else
-                       "This bot reads the switch when it starts; if it is already running today, "
-                       "the change applies from its next start.")
-            _switch_body(m, status, _pin_box(status, f"page_{bot}"))
+        _switch_panel(bot, f"page_{bot}")
+
+
+@st.dialog("Paper / Live")
+def mode_popup(view: str) -> None:
+    """The same switch, opened from the mark beside a bot in the menu."""
+    bot = PAGE_BOTS[view]
+    st.markdown(f"#### {view}")
+    # widget keys differ from the page box's, which may be on screen behind the popup
+    _switch_panel(bot, f"pop_{bot}", scope="fragment", folded=False)
 
 
 def render_trade_mode_control() -> None:

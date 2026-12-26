@@ -396,6 +396,16 @@ st.markdown("""
     color: #00d4ff !important;
     width: 100%;
   }
+  /* menu rows with a Paper / Live mark: keep the same line spacing as the plain items */
+  section[data-testid="stSidebar"] [class*="st-key-navrow_"] button {
+    width: auto; min-height: 0; height: 1.4rem; padding: 0 .4rem; white-space: nowrap;
+  }
+  section[data-testid="stSidebar"] [class*="st-key-navrow_"] button p { font-size: 0.7rem; }
+  section[data-testid="stSidebar"] [data-testid="stRadioGroup"] { min-height: 0; }  /* one-item groups */
+  section[data-testid="stSidebar"] div:has(> [class*="st-key-navrow_"]),
+  section[data-testid="stSidebar"] div:has(> [class*="st-key-navrow_"]) + div:has([data-testid="stRadio"]) {
+    margin-top: -1rem;
+  }
   section[data-testid="stSidebar"] [data-testid="stCaptionContainer"] p {
     color: #7290b8 !important;
     font-size: 0.78rem !important;
@@ -15745,16 +15755,39 @@ def main():
     _GRP_WK  = [l for l in _GRP_WK  if _shown_in_workspace(l)]
     _GRP_MO  = [l for l in _GRP_MO  if _shown_in_workspace(l)]
 
-    # Pre-set each radio's session_state key to the currently active view
-    # (or None if the view lives in a different section). This ensures only
-    # the correct section shows a highlighted item.
-    for _key, _items in [
-        ("nav_ov", _GRP_OV), ("nav_opt", _GRP_OPT), ("nav_stk", _GRP_STK),
-        ("nav_stkbot", _GRP_STKBOT),
-        ("nav_wk", _GRP_WK), ("nav_mo", _GRP_MO), ("nav_sys", _GRP_SYS),
-        ("nav_ana", _GRP_ANA), ("nav_retired", _GRP_RETIRED),
-    ]:
-        st.session_state[_key] = _cur if _cur in _items else None
+    from live_trading.order_desk_page import PAGE_BOTS, mode_popup, sidebar_mark
+
+    def _nav_radio(key: str, items: list[str]) -> None:
+        # Only the radio holding the active view shows a selected item.
+        st.session_state[key] = _cur if _cur in items else None
+        st.radio(" ", items, key=key, label_visibility="collapsed",
+                 on_change=_nav_changed, args=(key,))
+
+    def _nav_group(key: str, items: list[str]) -> None:
+        """One menu section. A bot with a Paper / Live switch gets its own row with a mode mark."""
+        run: list[str] = []
+        part = 0
+
+        def _flush() -> None:
+            nonlocal part
+            if run:
+                with st.sidebar:
+                    _nav_radio(f"{key}_{part}", list(run))
+                run.clear()
+                part += 1
+
+        for label in items:
+            bot = PAGE_BOTS.get(label)
+            if not bot:
+                run.append(label)
+                continue
+            _flush()
+            with st.sidebar.container(key=f"navrow_{bot}", horizontal=True, vertical_alignment="center",
+                                      gap="small"):
+                _nav_radio(f"{key}_{bot}", [label])
+                if st.button(sidebar_mark(bot), key=f"navmode_{bot}", help="Paper / Live"):
+                    mode_popup(label)
+        _flush()
 
     def _sec_hdr(label: str) -> None:
         st.sidebar.markdown(
@@ -15765,9 +15798,8 @@ def main():
             unsafe_allow_html=True,
         )
 
-    st.sidebar.radio(" ", _GRP_OV,  key="nav_ov",
-        label_visibility="collapsed",
-        on_change=_nav_changed, args=("nav_ov",))
+    _nav_group("nav_ov", _GRP_OV)
+    st.sidebar.caption("Marks: 🟢 paper · 🔴 live · click to change. No mark: paper only.")
 
     st.sidebar.markdown(
         f'<a href="{_sibling_url(8502, "/?page=gl_indices")}" target="_self" style="display:block;'
@@ -15782,46 +15814,30 @@ def main():
         unsafe_allow_html=True,
     )
     _sec_hdr("⚡ DAY TRADING BOTS")
-    st.sidebar.radio(" ", _GRP_OPT, key="nav_opt",
-        label_visibility="collapsed",
-        on_change=_nav_changed, args=("nav_opt",))
+    _nav_group("nav_opt", _GRP_OPT)
 
     _sec_hdr("📅 WEEKLY BOTS (POSITIONAL)")
-    st.sidebar.radio(" ", _GRP_WK,  key="nav_wk",
-        label_visibility="collapsed",
-        on_change=_nav_changed, args=("nav_wk",))
+    _nav_group("nav_wk", _GRP_WK)
 
     _sec_hdr("📆 MONTHLY BOTS (POSITIONAL)")
-    st.sidebar.radio(" ", _GRP_MO,  key="nav_mo",
-        label_visibility="collapsed",
-        on_change=_nav_changed, args=("nav_mo",))
+    _nav_group("nav_mo", _GRP_MO)
 
     if _GRP_STKBOT:
         _sec_hdr("📈 STOCK BOTS")
-        st.sidebar.radio(" ", _GRP_STKBOT, key="nav_stkbot",
-            label_visibility="collapsed",
-            on_change=_nav_changed, args=("nav_stkbot",))
+        _nav_group("nav_stkbot", _GRP_STKBOT)
 
     _sec_hdr("🔬 SCREENERS")
-    st.sidebar.radio(" ", _GRP_STK, key="nav_stk",
-        label_visibility="collapsed",
-        on_change=_nav_changed, args=("nav_stk",))
+    _nav_group("nav_stk", _GRP_STK)
 
     _sec_hdr("⚙️ SYSTEM")
-    st.sidebar.radio(" ", _GRP_SYS, key="nav_sys",
-        label_visibility="collapsed",
-        on_change=_nav_changed, args=("nav_sys",))
+    _nav_group("nav_sys", _GRP_SYS)
 
     _sec_hdr("📊 ANALYTICS")
-    st.sidebar.radio(" ", _GRP_ANA, key="nav_ana",
-        label_visibility="collapsed",
-        on_change=_nav_changed, args=("nav_ana",))
+    _nav_group("nav_ana", _GRP_ANA)
 
     if _GRP_RETIRED:
         _sec_hdr("🗄️ RETIRED BOTS")
-        st.sidebar.radio(" ", _GRP_RETIRED, key="nav_retired",
-            label_visibility="collapsed",
-            on_change=_nav_changed, args=("nav_retired",))
+        _nav_group("nav_retired", _GRP_RETIRED)
 
     view = st.session_state["nav_view"]
 
