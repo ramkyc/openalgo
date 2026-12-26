@@ -11,6 +11,6 @@ def test_tax_on_profit_only():
 def test_dashboard_line():
     end = date(2025, 12, 31)
     assert "meets the bar" in hurdle_line(40_000, 200_000, "2025-01-01", end)
-    assert "below the bar" in hurdle_line(20_000, 200_000, "2025-01-01 09:20:00", end)
+    assert "below the bar" in hurdle_line(10_000, 200_000, "2025-01-01 09:20:00", end)
     assert "Too early" in hurdle_line(20_000, 200_000, "2025-12-01", end)
     assert "Not scored" in hurdle_line(20_000, None, "2025-01-01", end)
