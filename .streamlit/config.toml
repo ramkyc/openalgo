@@ -1,0 +1,9 @@
+# The dashboard's custom CSS is dark-only ("Cyber Navy"), so pin Streamlit's own theme to match.
+# Without this, tables and widgets follow the Mac/browser light theme and draw dark text on the dark page.
+[theme]
+base = "dark"
+primaryColor = "#00d4ff"
+backgroundColor = "#0b0e1a"
+secondaryBackgroundColor = "#0d1120"
+textColor = "#c8dff0"
+borderColor = "#1e2a45"

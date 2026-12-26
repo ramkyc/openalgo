@@ -176,6 +176,19 @@ def render_research_findings_tab(research_subpath: str) -> None:
     st.markdown(content)
     st.markdown("</div>", unsafe_allow_html=True)
 
+def _dark_tearsheet(html: str) -> str:
+    """Tearsheets follow the OS theme; force their own dark palette to match this dashboard.
+    index.html switches on data-theme, openstatz.html on its saved 'openstatz-theme' (class .dark)."""
+    force = ('<script>document.documentElement.dataset.theme="dark";'
+             'try{localStorage.setItem("openstatz-theme","dark")}catch(e){}</script>')
+    # OpenStatz dark palette: faint labels and white heatmap text are too low-contrast as shipped.
+    css = ('<style>html.dark{--text-faint:#a1a1aa;--heat-pos:#15803d;--heat-neg:#b91c1c}'
+           'html.dark .opacity-60{opacity:1}</style>')
+    anchor = "<head>" if "<head>" in html else "<meta"
+    html = html.replace(anchor, anchor + force, 1) if anchor == "<head>" else html.replace(anchor, force + anchor, 1)
+    return html.replace("</head>", css + "</head>", 1) if "</head>" in html else html + css
+
+
 def render_research_tearsheet(study: str) -> None:
     """Embed research/<study>/tearsheet/index.html (strategy card; OpenStatz via the radio) read-only."""
     import streamlit.components.v1 as components
@@ -188,7 +201,7 @@ def render_research_tearsheet(study: str) -> None:
     except OSError:
         st.warning(f"Tearsheet not found: {path}. Run research/{study}/tearsheet.py")
         return
-    components.html(html, height=1800, scrolling=True)
+    components.html(_dark_tearsheet(html), height=1800, scrolling=True)
 
 BOT_LOG_DIR = Path(__file__).resolve().parent / "logs"   # OpenAlgo bots' own .log files
 
@@ -383,7 +396,7 @@ st.markdown("""
     width: 100%;
   }
   section[data-testid="stSidebar"] [data-testid="stCaptionContainer"] p {
-    color: #3f5a80 !important;
+    color: #7290b8 !important;
     font-size: 0.78rem !important;
   }
 
@@ -404,7 +417,7 @@ st.markdown("""
     font-weight: 700 !important;
     text-transform: uppercase;
     letter-spacing: 0.06em;
-    color: #3f5a80 !important;
+    color: #7290b8 !important;
   }
   [data-testid="stMetricDelta"] { font-size: 0.8rem !important; }
 
@@ -428,7 +441,19 @@ st.markdown("""
   .stMarkdown p, .stMarkdown li { color: #7fa8cc !important; }
   .stMarkdown strong, .stMarkdown b { color: #c8dff0 !important; }
   p { color: #7fa8cc !important; }
-  small { color: #3f5a80 !important; }
+  small { color: #7290b8 !important; }
+
+  /* ── Markdown tables ── */
+  .stMarkdown th, .stMarkdown td { color: #c8dff0 !important; border-color: #2a3a5a !important; }
+  .stMarkdown th { background: #0d1120 !important; }
+
+  /* ── Links inside code blocks (bot logs) ── */
+  [data-testid="stCode"] .token.url { color: #7ab8ff !important; }
+
+  /* ── Quotes (Streamlit fades them) and multiselect chips (white on cyan) ── */
+  .stMarkdown blockquote { opacity: 1 !important; }
+  [data-testid="stMultiSelectTagsContainer"] [data-tag], [data-testid="stMultiSelectTagsContainer"] [data-tag] *, [data-baseweb="tag"] span { color: #06121f !important; }
+  [data-testid="stMultiSelectTagsContainer"] [data-tag] svg, [data-baseweb="tag"] svg { fill: #06121f !important; }
 
   /* ── Containers & expanders ── */
   [data-testid="stExpander"] {
@@ -462,7 +487,7 @@ st.markdown("""
     border-color: #00d4ff !important;
   }
   .stButton > button:disabled {
-    color: #1e2a45 !important;
+    color: #7290b8 !important;
     border-color: #111829 !important;
     background: #080b15 !important;
   }
@@ -487,7 +512,9 @@ st.markdown("""
   div[data-testid="stAlert"][data-baseweb="notification"] { background: #0d1120 !important; }
 
   /* ── Captions ── */
-  [data-testid="stCaptionContainer"] p { color: #3f5a80 !important; font-size: 0.78rem !important; }
+  /* Streamlit fades captions with opacity, which dims the colour below readable. */
+  [data-testid="stCaptionContainer"] { opacity: 1 !important; }
+  [data-testid="stCaptionContainer"] p { color: #7290b8 !important; font-size: 0.78rem !important; }
 
   /* ── Signal banners ── */
   .signal-banner-on {
@@ -496,7 +523,7 @@ st.markdown("""
   }
   .signal-banner-off {
     background: #0d1120; border: 1px solid #1e2a45; border-radius: 8px;
-    padding: 12px 18px; color: #5a7ba0; font-size: 0.92rem;
+    padding: 12px 18px; color: #86a3c6; font-size: 0.92rem;
   }
   .signal-banner-wait {
     background: #170e00; border: 1px solid #f5a623; border-radius: 8px;
@@ -505,7 +532,7 @@ st.markdown("""
 
   /* ── Research badge ── */
   .research-badge {
-    font-size: 0.79rem; color: #3f5a80; font-style: italic;
+    font-size: 0.79rem; color: #7290b8; font-style: italic;
     margin-bottom: 8px; padding-bottom: 6px; border-bottom: 1px solid #1e2a45;
   }
 
@@ -1247,7 +1274,7 @@ def _tick(ok: bool) -> str:
 
 def _pnl_str(val: float, show_sign: bool = True) -> str:
     sign  = "+" if val > 0 and show_sign else ""
-    color = "#00e599" if val > 0 else ("#f87171" if val < 0 else "#5a7ba0")
+    color = "#00e599" if val > 0 else ("#f87171" if val < 0 else "#86a3c6")
     return f'<span style="color:{color};font-weight:700">{sign}₹{val:,.0f}</span>'
 
 
@@ -1392,7 +1419,7 @@ def _render_today_trades_detail(trades: list[dict], compact: bool = False) -> No
     label = "Today's completed trades" if n > 1 else "Today's completed trade"
     st.markdown(
         f'<div style="display:flex;align-items:center;gap:8px;margin:14px 0 10px;">'
-        f'<span style="font-size:12px;font-weight:500;color:var(--secondary-text-color,#6b7280);'
+        f'<span style="font-size:12px;font-weight:500;color:#8b9bb4;'
         f'text-transform:uppercase;letter-spacing:0.05em;">{label}</span>'
         f'<hr style="flex:1;border:none;border-top:1px solid rgba(128,128,128,0.2);margin:0 0 0 8px;">'
         f'</div>',
@@ -1425,8 +1452,8 @@ def _render_today_trades_detail(trades: list[dict], compact: bool = False) -> No
         pnl_col = "Net P&L"
         st.dataframe(
             df.style
-              .map(lambda v: "color: #15803d; font-weight:600" if v > 0
-                             else ("color: #dc2626; font-weight:600" if v < 0 else ""),
+              .map(lambda v: "color: #4ade80; font-weight:600" if v > 0
+                             else ("color: #f87171; font-weight:600" if v < 0 else ""),
                    subset=["Gross P&L", "Net P&L"])
               .format({"Entry ₹": "₹{:.2f}", "Exit ₹": "₹{:.2f}",
                        "Gross P&L": lambda v: f"+₹{v:,.0f}" if v >= 0 else f"-₹{abs(v):,.0f}",
@@ -2414,7 +2441,7 @@ def render_portfolio_snapshot(ltps: dict, positionbook: dict | None = None):
     # ── Shared stylers ─────────────────────────────────────────────────────────
     def _color_pnl(v):
         return ("color:#00e599;font-weight:700" if v > 0
-                else "color:#f87171;font-weight:700" if v < 0 else "color:#5a7ba0")
+                else "color:#f87171;font-weight:700" if v < 0 else "color:#86a3c6")
 
     def _fmt_pnl(v):
         return f"{'+'if v>0 else ''}₹{v:,.0f}"
@@ -2431,7 +2458,7 @@ def render_portfolio_snapshot(ltps: dict, positionbook: dict | None = None):
         return (
             f'<div style="text-align:right;padding:4px 8px;margin-top:2px;'
             f'font-size:0.88em;color:{color};font-weight:700;letter-spacing:0.02em;">'
-            f'<span style="color:#3f5a80;font-weight:400">{label}:</span>'
+            f'<span style="color:#7290b8;font-weight:400">{label}:</span>'
             f'&nbsp;&nbsp;{sign}₹{value:,.0f}</div>'
         )
 
@@ -2441,7 +2468,7 @@ def render_portfolio_snapshot(ltps: dict, positionbook: dict | None = None):
         grouped_open = [_summarize_strategy(name, legs) for name, legs in leg_groups.items()]
         st.markdown(
             f"#### 🟢 Open Positions &nbsp; "
-            f"<span style='font-size:0.8em;color:#3f5a80'>"
+            f"<span style='font-size:0.8em;color:#7290b8'>"
             f"({len(grouped_open)} {'strategy' if len(grouped_open)==1 else 'strategies'} · "
             f"{len(open_rows)} {'leg' if len(open_rows)==1 else 'legs'})</span>",
             unsafe_allow_html=True)
@@ -2492,7 +2519,7 @@ def render_portfolio_snapshot(ltps: dict, positionbook: dict | None = None):
         grouped_closed    = [_summarize_closed_strategy(name, legs) for name, legs in closed_leg_groups.items()]
         st.markdown(
             f"#### 📁 Closed Positions &nbsp; "
-            f"<span style='font-size:0.8em;color:#3f5a80'>"
+            f"<span style='font-size:0.8em;color:#7290b8'>"
             f"({len(grouped_closed)} {'strategy' if len(grouped_closed)==1 else 'strategies'} · "
             f"{n_total} {'trade' if n_total==1 else 'trades'} · {n_wins}W / {n_total-n_wins}L · WR {wr_pct:.0f}%)</span>",
             unsafe_allow_html=True,
@@ -2550,7 +2577,7 @@ def render_portfolio_snapshot(ltps: dict, positionbook: dict | None = None):
         f'<div style="margin-top:16px;padding:12px 18px;border-radius:8px;'
         f'background:{gt_bg};border:1px solid {gt_color};border-left:3px solid {gt_color};">'
         f'<span style="font-size:0.82em;font-weight:700;text-transform:uppercase;'
-        f'letter-spacing:0.07em;color:#3f5a80;">Total Gross MTM (all bots)</span>'
+        f'letter-spacing:0.07em;color:#7290b8;">Total Gross MTM (all bots)</span>'
         f'&nbsp;&nbsp;&nbsp;'
         f'<span style="font-size:1.35em;font-weight:700;color:{gt_color};">'
         f'{gt_sign}₹{grand_total:,.0f}</span>'
@@ -2579,14 +2606,14 @@ _FLOW_CSS = """
     font-size: 13px; line-height: 1.35; padding: 10px 16px;
     box-shadow: 0 2px 8px rgba(0,0,0,.25);
   }
-  .fc-start  { background: #7b61ff; color: #fff; border-radius: 24px; padding: 10px 24px; }
+  .fc-start  { background: #6a4fe0; color: #fff; border-radius: 24px; padding: 10px 24px; }
   .fc-action { background: #1e40af; color: #dbeafe; }
   .fc-check  { background: #064e3b; color: #6ee7b7; border-radius: 50px; }
   .fc-block  { background: #7f1d1d; color: #fca5a5; }
   .fc-entry  { background: #14532d; color: #86efac; }
   .fc-exit   { background: #78350f; color: #fde68a; }
   .fc-monitor{ background: #1e3a5f; color: #93c5fd; }
-  .fc-arrow  { color: #64748b; font-size: 20px; line-height: 1; user-select: none; }
+  .fc-arrow  { color: #8b9bb4; font-size: 20px; line-height: 1; user-select: none; }
   .fc-row    { display: flex; align-items: center; gap: 6px; margin: 4px 0; justify-content: center; }
   .fc-col    { display: flex; flex-direction: column; align-items: center; gap: 0; }
   .fc-split  { display: flex; gap: 24px; align-items: flex-start; justify-content: center; margin-top: 8px; }
@@ -2695,7 +2722,7 @@ def _decision_frow(icon: str, name: str, ok: bool, note: str = ""):
         f'margin:3px 0;background:#0f172a;border-radius:7px;gap:10px;">'
         f'<span style="font-size:1.2em">{icon}</span>'
         f'<span style="flex:1;color:#e2e8f0;font-size:.9em">{name}</span>'
-        f'<span style="font-size:.8em;color:#64748b">{note}</span>'
+        f'<span style="font-size:.8em;color:#8b9bb4">{note}</span>'
         f'<span style="background:{colour}22;color:{colour};font-size:.75em;'
         f'font-weight:700;padding:2px 8px;border-radius:4px">{badge}</span>'
         f'</div>',
@@ -4661,7 +4688,7 @@ def _gap_fade_overview(ltps: dict, state: dict):
 
         def _color_mtm(v):
             return ("color:#00e599;font-weight:700" if v > 0
-                    else "color:#f87171;font-weight:700" if v < 0 else "color:#5a7ba0")
+                    else "color:#f87171;font-weight:700" if v < 0 else "color:#86a3c6")
 
         styled = (
             df.style
@@ -4798,7 +4825,7 @@ def render_gap_fade_eod_panel(ltps: dict):
 
         def _color_mtm(v):
             return ("color:#00e599;font-weight:700" if v > 0
-                    else "color:#f87171;font-weight:700" if v < 0 else "color:#5a7ba0")
+                    else "color:#f87171;font-weight:700" if v < 0 else "color:#86a3c6")
 
         def _color_gap(v):
             return "color:#f87171;font-weight:bold"   # gap-down is always negative/red
@@ -5356,12 +5383,12 @@ def render_ema_swing_panel(ltps: dict):
                 })
 
             def _color_be(v):
-                return "color:#00e599;font-weight:700" if v == "✅ Active" else "color:#5a7ba0"
+                return "color:#00e599;font-weight:700" if v == "✅ Active" else "color:#86a3c6"
 
             def _color_mtm_str(v):
                 try:
                     n = float(str(v).replace("₹", "").replace(",", "").replace("+", ""))
-                    return "color:#00e599;font-weight:700" if n > 0 else ("color:#f87171;font-weight:700" if n < 0 else "color:#5a7ba0")
+                    return "color:#00e599;font-weight:700" if n > 0 else ("color:#f87171;font-weight:700" if n < 0 else "color:#86a3c6")
                 except Exception:
                     return ""
 
@@ -5369,7 +5396,7 @@ def render_ema_swing_panel(ltps: dict):
             st.dataframe(
                 df_pos.style
                     .map(_color_be, subset=["Breakeven"])
-                    .map(lambda v: "color:#00e599;font-weight:700" if v > 0 else ("color:#f87171;font-weight:700" if v < 0 else "color:#5a7ba0"), subset=["MTM ₹"])
+                    .map(lambda v: "color:#00e599;font-weight:700" if v > 0 else ("color:#f87171;font-weight:700" if v < 0 else "color:#86a3c6"), subset=["MTM ₹"])
                     .format({
                         "Entry ₹":    "₹{:.2f}",
                         "LTP ₹":      "₹{:.2f}",
@@ -5431,7 +5458,7 @@ def render_ema_swing_panel(ltps: dict):
                 })
 
             def _color_pnl(v):
-                return "color:#00e599;font-weight:700" if v > 0 else ("color:#f87171;font-weight:700" if v < 0 else "color:#5a7ba0")
+                return "color:#00e599;font-weight:700" if v > 0 else ("color:#f87171;font-weight:700" if v < 0 else "color:#86a3c6")
 
             df_closed = pd.DataFrame(closed_rows)
             st.dataframe(
@@ -5597,7 +5624,7 @@ def render_vp_swing_screener_panel(ltps: dict):
                 })
 
             def _color_mtm(v):
-                return "color:#00e599;font-weight:700" if v > 0 else ("color:#f87171;font-weight:700" if v < 0 else "color:#5a7ba0")
+                return "color:#00e599;font-weight:700" if v > 0 else ("color:#f87171;font-weight:700" if v < 0 else "color:#86a3c6")
 
             df_pos = pd.DataFrame(pos_rows)
             st.dataframe(
@@ -6816,7 +6843,7 @@ def render_vp_swing_daily_screener_panel(ltps: dict):
                 })
 
             def _color_mtm(v):
-                return "color:#00e599;font-weight:700" if v > 0 else ("color:#f87171;font-weight:700" if v < 0 else "color:#5a7ba0")
+                return "color:#00e599;font-weight:700" if v > 0 else ("color:#f87171;font-weight:700" if v < 0 else "color:#86a3c6")
 
             df_pos = pd.DataFrame(pos_rows)
             st.dataframe(
@@ -6923,11 +6950,11 @@ def render_bnf_bb_opening_candle_panel(ltps: dict):
                     pnl    = leg.get("gross_pnl", 0)
 
                     STATUS_COLOR = {
-                        "WARMUP": "#5a7ba0", "READY": "#60a5fa", "SKIP_DAY": "#94a3b8",
+                        "WARMUP": "#86a3c6", "READY": "#60a5fa", "SKIP_DAY": "#94a3b8",
                         "CHECKED": "#94a3b8", "LIMIT_PLACED": "#f59e0b", "ACTIVE": "#7b61ff",
                         "CLOSED": "#00c875",
                     }
-                    color = STATUS_COLOR.get(status, "#5a7ba0")
+                    color = STATUS_COLOR.get(status, "#86a3c6")
                     with col:
                         with st.container(border=True):
                             st.markdown(f"**{leg_labels[key]}**")
@@ -8449,14 +8476,14 @@ def render_nifty_macd_map_panel(ltps: dict):
     font-size: 13px; line-height: 1.35; padding: 10px 16px;
     box-shadow: 0 2px 8px rgba(0,0,0,.25);
   }
-  .fc-start  { background: #7b61ff; color: #fff; border-radius: 24px; padding: 10px 24px; }
+  .fc-start  { background: #6a4fe0; color: #fff; border-radius: 24px; padding: 10px 24px; }
   .fc-action { background: #1e40af; color: #dbeafe; }
   .fc-check  { background: #064e3b; color: #6ee7b7; border-radius: 50px; }
   .fc-block  { background: #7f1d1d; color: #fca5a5; }
   .fc-entry  { background: #14532d; color: #86efac; }
   .fc-exit   { background: #78350f; color: #fde68a; }
   .fc-monitor{ background: #1e3a5f; color: #93c5fd; }
-  .fc-arrow  { color: #64748b; font-size: 20px; line-height: 1; user-select: none; }
+  .fc-arrow  { color: #8b9bb4; font-size: 20px; line-height: 1; user-select: none; }
   .fc-label  { font-size: 11px; color: #94a3b8; font-weight: 500; }
   .fc-row    { display: flex; align-items: center; gap: 6px; margin: 4px 0; }
   .fc-col    { display: flex; flex-direction: column; align-items: center; gap: 0; }
@@ -8733,12 +8760,12 @@ def render_nifty_macd_map_panel(ltps: dict):
                     pct_done  = min(dist_ratio / threshold * 100, 100) if threshold else 100
                     bar_color = "#4ade80" if dist_ratio >= threshold else "#fb923c"
                     st.markdown(
-                        f'<div style="margin:8px 0 2px;font-size:.82em;color:#64748b">'
+                        f'<div style="margin:8px 0 2px;font-size:.82em;color:#8b9bb4">'
                         f'Signal strength: dist ratio {dist_ratio:.2f}× σ &nbsp;(threshold = {threshold}×)</div>'
                         f'<div style="background:#1e293b;border-radius:4px;height:10px;overflow:hidden">'
                         f'<div style="background:{bar_color};width:{pct_done:.0f}%;height:100%;'
                         f'transition:width .4s"></div></div>'
-                        f'<div style="font-size:.75em;color:#64748b;margin-top:2px">'
+                        f'<div style="font-size:.75em;color:#8b9bb4;margin-top:2px">'
                         f'{"✅ STRONG — exceeds 1.5σ threshold" if dist_ratio >= threshold else f"⚠️ WEAK — {dist_ratio:.2f}σ is below 1.5σ threshold; signal will be skipped"}'
                         f'</div>',
                         unsafe_allow_html=True,
@@ -8758,7 +8785,7 @@ def render_nifty_macd_map_panel(ltps: dict):
                             f'margin:3px 0;background:#0f172a;border-radius:7px;gap:10px;">'
                             f'<span style="font-size:1.2em">{icon}</span>'
                             f'<span style="flex:1;color:#e2e8f0;font-size:.9em">{name}</span>'
-                            f'<span style="font-size:.8em;color:#64748b">{note}</span>'
+                            f'<span style="font-size:.8em;color:#8b9bb4">{note}</span>'
                             f'<span style="background:{colour}22;color:{colour};font-size:.75em;'
                             f'font-weight:700;padding:2px 8px;border-radius:4px">{badge}</span>'
                             f'</div>',
@@ -9802,10 +9829,10 @@ def _iron_fly_overview(ltps: dict, state: dict):
         st.markdown(
             f'<div style="padding:14px 20px;border-radius:10px;'
             f'background:{mtm_bg};border:1px solid {mtm_color};border-left:4px solid {mtm_color};">'
-            f'<span style="font-size:0.8em;font-weight:700;text-transform:uppercase;letter-spacing:0.07em;color:#3f5a80;">Combined MTM (all 4 legs)</span>'
+            f'<span style="font-size:0.8em;font-weight:700;text-transform:uppercase;letter-spacing:0.07em;color:#7290b8;">Combined MTM (all 4 legs)</span>'
             f'<br><span style="font-size:1.55em;font-weight:700;color:{mtm_color};">'
             f'{mtm_sign}₹{current_mtm:,.0f}</span>'
-            f'&nbsp;&nbsp;<span style="font-size:0.85em;color:#3f5a80;">'
+            f'&nbsp;&nbsp;<span style="font-size:0.85em;color:#7290b8;">'
             f'({sl_pct:.0f}% of SL ₹{sl_total:,.0f})</span>'
             f'</div>',
             unsafe_allow_html=True,
@@ -9852,7 +9879,7 @@ def _iron_fly_overview(ltps: dict, state: dict):
             df_legs = pd.DataFrame(leg_rows)
             def _color_leg_pnl(v):
                 return "color:#00e599;font-weight:700" if v > 0 else (
-                       "color:#f87171;font-weight:700" if v < 0 else "color:#5a7ba0")
+                       "color:#f87171;font-weight:700" if v < 0 else "color:#86a3c6")
             styled = (
                 df_legs.style
                 .map(_color_leg_pnl, subset=["Leg MTM ₹"])
@@ -10089,10 +10116,10 @@ def _sensex_iron_fly_overview(ltps: dict, state: dict):
         st.markdown(
             f'<div style="padding:14px 20px;border-radius:10px;'
             f'background:{mtm_bg};border:1px solid {mtm_color};border-left:4px solid {mtm_color};">'
-            f'<span style="font-size:0.8em;font-weight:700;text-transform:uppercase;letter-spacing:0.07em;color:#3f5a80;">Combined MTM (all 4 legs)</span>'
+            f'<span style="font-size:0.8em;font-weight:700;text-transform:uppercase;letter-spacing:0.07em;color:#7290b8;">Combined MTM (all 4 legs)</span>'
             f'<br><span style="font-size:1.55em;font-weight:700;color:{mtm_color};">'
             f'{mtm_sign}₹{current_mtm:,.0f}</span>'
-            f'&nbsp;&nbsp;<span style="font-size:0.85em;color:#3f5a80;">'
+            f'&nbsp;&nbsp;<span style="font-size:0.85em;color:#7290b8;">'
             f'PT target: ₹{pt_target:,.0f} (50% of ₹{premium:,.0f})</span>'
             f'</div>',
             unsafe_allow_html=True,
@@ -10139,7 +10166,7 @@ def _sensex_iron_fly_overview(ltps: dict, state: dict):
             df_legs = pd.DataFrame(leg_rows)
             def _color_leg_pnl(v):
                 return "color:#00e599;font-weight:700" if v > 0 else (
-                       "color:#f87171;font-weight:700" if v < 0 else "color:#5a7ba0")
+                       "color:#f87171;font-weight:700" if v < 0 else "color:#86a3c6")
             styled = (
                 df_legs.style
                 .map(_color_leg_pnl, subset=["Leg MTM ₹"])
@@ -10912,14 +10939,14 @@ def render_nifty_ma_cross_panel(ltps: dict):
     font-size: 13px; line-height: 1.35; padding: 10px 16px;
     box-shadow: 0 2px 8px rgba(0,0,0,.25);
   }
-  .fc-start  { background: #7b61ff; color: #fff; border-radius: 24px; padding: 10px 24px; }
+  .fc-start  { background: #6a4fe0; color: #fff; border-radius: 24px; padding: 10px 24px; }
   .fc-action { background: #1e40af; color: #dbeafe; }
   .fc-check  { background: #064e3b; color: #6ee7b7; border-radius: 50px; }
   .fc-block  { background: #7f1d1d; color: #fca5a5; }
   .fc-entry  { background: #14532d; color: #86efac; }
   .fc-exit   { background: #78350f; color: #fde68a; }
   .fc-monitor{ background: #1e3a5f; color: #93c5fd; }
-  .fc-arrow  { color: #64748b; font-size: 20px; line-height: 1; user-select: none; }
+  .fc-arrow  { color: #8b9bb4; font-size: 20px; line-height: 1; user-select: none; }
   .fc-label  { font-size: 11px; color: #94a3b8; font-weight: 500; }
   .fc-row    { display: flex; align-items: center; gap: 6px; margin: 4px 0; }
   .fc-col    { display: flex; flex-direction: column; align-items: center; gap: 0; }
@@ -11234,12 +11261,12 @@ def render_nifty_ma_cross_panel(ltps: dict):
                     # Lockout bar
                     bar_color = "#4ade80" if not locked else "#fb923c"
                     st.markdown(
-                        f'<div style="margin:6px 0 2px;font-size:.8em;color:#64748b">'
+                        f'<div style="margin:6px 0 2px;font-size:.8em;color:#8b9bb4">'
                         f'Anti-whipsaw lockout ({bars_since}/{lockout_total} bars completed)</div>'
                         f'<div style="background:#1e293b;border-radius:4px;height:10px;overflow:hidden">'
                         f'<div style="background:{bar_color};width:{min(pct_done,100):.0f}%;height:100%;'
                         f'transition:width .4s"></div></div>'
-                        f'<div style="font-size:.75em;color:#64748b;margin-top:2px">'
+                        f'<div style="font-size:.75em;color:#8b9bb4;margin-top:2px">'
                         f'{"🔒 LOCKED — " + str(lockout_remaining) + " bars remaining before next entry allowed" if locked else "✅ UNLOCKED — cross accepted if all other filters clear"}'
                         f'</div>',
                         unsafe_allow_html=True,
@@ -11268,7 +11295,7 @@ def render_nifty_ma_cross_panel(ltps: dict):
                             f'margin:3px 0;background:#0f172a;border-radius:7px;gap:10px;">'
                             f'<span style="font-size:1.2em">{icon}</span>'
                             f'<span style="flex:1;color:#e2e8f0;font-size:.9em">{name}</span>'
-                            f'<span style="font-size:.8em;color:#64748b">{note}</span>'
+                            f'<span style="font-size:.8em;color:#8b9bb4">{note}</span>'
                             f'<span style="background:{colour}22;color:{colour};font-size:.75em;'
                             f'font-weight:700;padding:2px 8px;border-radius:4px">{badge}</span>'
                             f'</div>',
@@ -11556,7 +11583,7 @@ def _render_ema_spread_panel(
                             f'margin:3px 0;background:#0f172a;border-radius:7px;gap:10px;">'
                             f'<span style="font-size:1.2em">{icon}</span>'
                             f'<span style="flex:1;color:#e2e8f0;font-size:.9em">{name}</span>'
-                            f'<span style="font-size:.8em;color:#64748b">{note}</span>'
+                            f'<span style="font-size:.8em;color:#8b9bb4">{note}</span>'
                             f'<span style="background:{colour}22;color:{colour};font-size:.75em;'
                             f'font-weight:700;padding:2px 8px;border-radius:4px">{badge}</span>'
                             f'</div>',
@@ -12613,7 +12640,7 @@ nearest expiry after today. An entry seen more than 90 s after the bar close, or
             ts_path = Path("/Users/ramakrishna/Developer/options_data/research/ema_cross_sell_1m_study/tearsheet/index.html")
             if ts_path.exists():
                 import streamlit.components.v1 as _components
-                _components.html(ts_path.read_text(encoding="utf-8"), height=1400, scrolling=True)
+                _components.html(_dark_tearsheet(ts_path.read_text(encoding="utf-8")), height=1400, scrolling=True)
             else:
                 st.warning("Tearsheet not found.")
 
@@ -14596,7 +14623,7 @@ Expect roughly 5–6 trades a year.
             ts_path = Path("/Users/ramakrishna/Developer/options_data/research/vwap_band_rsi_div_sell_study/tearsheet/index.html")
             if ts_path.exists():
                 import streamlit.components.v1 as _components
-                _components.html(ts_path.read_text(encoding="utf-8"), height=1400, scrolling=True)
+                _components.html(_dark_tearsheet(ts_path.read_text(encoding="utf-8")), height=1400, scrolling=True)
             else:
                 st.warning("Tearsheet not found.")
 
@@ -14816,7 +14843,7 @@ cycle and stop new cycles.
                         "FINDINGS F8.")
             if ts_path.exists():
                 import streamlit.components.v1 as _components
-                _components.html(ts_path.read_text(encoding="utf-8"), height=1800, scrolling=True)
+                _components.html(_dark_tearsheet(ts_path.read_text(encoding="utf-8")), height=1800, scrolling=True)
             else:
                 st.warning("Tearsheet not found.")
 
