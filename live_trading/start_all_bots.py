@@ -6,7 +6,7 @@ Active bots:
 12. BANKNIFTY BB Opening Candle Bot (BB(20,2σ) on 09:15 1-min candle, BNF CE+PE + SENSEX PE, paper trading)
 2. Tick Stasher (infra — continuous tick recording)
 3. Pre-Open Gap Fade Bot (Nifty 50 stocks, paper trading)
-4. Nifty Trend Seller Bot (ADX+RSI+MACD confluence, NIFTY ATM CE/PE sell, combined)
+4. [RETIRED 2026-12-26 — Nifty Trend Seller Bot: old test re-run is weaker]
    ↳ Research validated 10/10 pipeline stages. SHORT-ONLY OOS +1.735. Live-bot
      runs combined (ADX>30 RSI>55 ADX-D 5b); research-optimal params pending update.
 5. SENSEX Trend Seller Bot (SHORT-ONLY — sell ATM CE on bearish ADX+RSI+MACD signal)
@@ -266,15 +266,16 @@ BOTS = [
     # (ADX>25, RSI<50, ADX-D 7b) — combined long+short config was flat over 41 trades/32
     # sessions (-₹2,210) and the study's own long-leg observation window (line 236 above)
     # confirmed the long leg (sell PE) never earned its keep. See shared/bot_registry.py.
-    {
-        'name': 'Nifty Trend Seller Bot',
-        'script': 'live_trading/nifty_trend_seller_bot/nifty_trend_seller_bot.py',
-        'description': (
-            'SHORT-ONLY: ADX(14)>25↑(7b) + RSI<50 + MACD(5,13,3)×↓ — NIFTY ATM sell CE, '
-            '10:00–13:00 IST, DTE 2–7, VIX≤22, EOD 15:20. '
-            'Research-optimal params (OOS Sharpe +1.735). Long leg (sell PE) retired 2026-08-31.'
-        )
-    },
+    # RETIRED 2026-12-26 (user decision): Old test re-run is weaker (about 1% a year). See research/studies/bot_retirement_check.
+    # {
+    #     'name': 'Nifty Trend Seller Bot',
+    #     'script': 'live_trading/nifty_trend_seller_bot/nifty_trend_seller_bot.py',
+    #     'description': (
+    #         'SHORT-ONLY: ADX(14)>25↑(7b) + RSI<50 + MACD(5,13,3)×↓ — NIFTY ATM sell CE, '
+    #         '10:00–13:00 IST, DTE 2–7, VIX≤22, EOD 15:20. '
+    #         'Research-optimal params (OOS Sharpe +1.735). Long leg (sell PE) retired 2026-08-31.'
+    #     )
+    # },
     # SENSEX Trend Seller Bot — APPROVED ✅ (Stage 9 multi-instrument, 2026-03-21)
     # Research (options_data/research/nifty_trend_seller_study/09_multi_instrument.py):
     #   SHORT-ONLY (sell CE on bearish SENSEX confluence): OOS Sharpe +2.181, WR 73.5%
@@ -788,16 +789,17 @@ BOTS = [
     #             Exits: Spot SL (sweep extreme wick), Spot Target (prior BOS level), or EOD 15:15 IST.
     #   IS Sharpe 3.967, OOS Sharpe 7.097, MC stability 95.3%, WR 57.9%/56.0%, Net P&L +₹61,819.
     #   1-min NIFTY spot bars, 10 lots NRML. Paper trading.
-    {
-        'name': 'Nifty ICT FVG Sweep Bot',
-        'script': 'live_trading/nifty_ict_fvg_sweep_bot/nifty_ict_fvg_sweep_bot.py',
-        'description': (
-            'Liquidity sweep of equal highs/lows into adjacent old FVG + 1.2xATR displacement BOS. '
-            'Entry at 50% CE of new FVG. Buy NIFTY ATM CE (bullish) / PE (bearish). '
-            'Spot SL at sweep extreme, Spot Target at prior BOS, or EOD 15:15. '
-            '1-min bars, 10 lots NRML. ALL 10 stages pass. IS Sharpe 3.967, OOS Sharpe 7.097. Paper trading.'
-        ),
-    },
+    # RETIRED 2026-12-26 (user decision): Stricter second test failed. See research/studies/bot_retirement_check.
+    # {
+    #     'name': 'Nifty ICT FVG Sweep Bot',
+    #     'script': 'live_trading/nifty_ict_fvg_sweep_bot/nifty_ict_fvg_sweep_bot.py',
+    #     'description': (
+    #         'Liquidity sweep of equal highs/lows into adjacent old FVG + 1.2xATR displacement BOS. '
+    #         'Entry at 50% CE of new FVG. Buy NIFTY ATM CE (bullish) / PE (bearish). '
+    #         'Spot SL at sweep extreme, Spot Target at prior BOS, or EOD 15:15. '
+    #         '1-min bars, 10 lots NRML. ALL 10 stages pass. IS Sharpe 3.967, OOS Sharpe 7.097. Paper trading.'
+    #     ),
+    # },
 
 
     # VP Swing Screener (hourly) — PAUSED 2026-09-04 (fleet review): 121 scans since
@@ -986,18 +988,19 @@ BOTS = [
     #     EOD exit 15:14 IST (vs backtest's 15:29) -- sandbox force-square-off constraint.
     #     min_dte=2 expiry safety floor; dynamic lot-size lookup (DB) vs backtest's hardcoded 75.
     #   NIFTY only, 10 lots, MIS, NFO weekly options. Paper trading -- watch Risks #1/#2/#3.
-    {
-        'name': 'ATM POC Reversion Bot',
-        'script': 'live_trading/atm_poc_reversion_bot/atm_poc_reversion_bot.py',
-        'description': (
-            'ATM CE+PE expanding intraday Volume-Profile POC from 09:15, OR locked 09:29. '
-            'Breakout beyond OR -> mean-reversion to live POC (short/long). Up to 2 adds '
-            '(A=Rs15 dist, B=3min gap, C=Rs5 price gap). No-add target Rs30. '
-            'Live-only SL: entry +/- Rs60 (2x THRESHOLD, not backtest-validated). '
-            'NIFTY only, 10 lots, MIS, EOD 15:14. ALL 11 stages pass. '
-            'IS Sharpe 3.005, OOS 13.088 (short-window), bootstrap median 2.643. Paper trading.'
-        )
-    },
+    # RETIRED 2026-12-26 (user decision): Full check of the live rules fails. See research/studies/bot_retirement_check.
+    # {
+    #     'name': 'ATM POC Reversion Bot',
+    #     'script': 'live_trading/atm_poc_reversion_bot/atm_poc_reversion_bot.py',
+    #     'description': (
+    #         'ATM CE+PE expanding intraday Volume-Profile POC from 09:15, OR locked 09:29. '
+    #         'Breakout beyond OR -> mean-reversion to live POC (short/long). Up to 2 adds '
+    #         '(A=Rs15 dist, B=3min gap, C=Rs5 price gap). No-add target Rs30. '
+    #         'Live-only SL: entry +/- Rs60 (2x THRESHOLD, not backtest-validated). '
+    #         'NIFTY only, 10 lots, MIS, EOD 15:14. ALL 11 stages pass. '
+    #         'IS Sharpe 3.005, OOS 13.088 (short-window), bootstrap median 2.643. Paper trading.'
+    #     )
+    # },
 ]
 
 # ── Timing constants ─────────────────────────────────────────────────────────

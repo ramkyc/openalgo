@@ -56,11 +56,11 @@ BOT_REGISTRY: list[dict] = [
      "status_date": "2026-10-07"},
 
     # ── Paper (Stage 11 accumulation) ────────────────────────────────────────
-    {"bot": "nifty_trend_seller_bot",      "label": "Nifty Trend Seller",          "type": "Options", "universe": "NIFTY",            "status": "paper",
-     "reason": "Reconfigured to short-only (research-optimal ADX>25/RSI<50/ADX-D 7b) after fleet review — combined long+short was flat (-₹2,210/41 trades); own research flagged the long leg as weak IS/OOS",
+    {"bot": "nifty_trend_seller_bot",      "label": "Nifty Trend Seller",          "type": "Options", "universe": "NIFTY",            "status": "retired", "workspace": "CS",
      "review_since": "2026-08-31", "review_target_trades": 20,
      "review_note": "2026-10-09: review baseline reset to 08-31 (CE-only champion config); earlier CE+PE ADX30/RSI45 trades are history only. Review at 20 trades since 08-31.",
-     "status_date": "2026-08-31"},
+     "reason": "User decision 2026-12-26: Old test re-run is weaker (about 1% a year) (research/studies/bot_retirement_check)",
+     "status_date": "2026-12-26"},
     {"bot": "banknifty_bb_opening_candle_bot", "label": "BNF BB Opening Candle", "type": "Options", "universe": "BANKNIFTY/SENSEX",
      "status": "retired", "workspace": "CS",
      "reason": "Fleet review 2026-10-07: net +₹2,553 (gross -₹6,410) over 38 trades / 26 days, 29% WR, Sep -33k; paused since 2026-08-11. Fully retired everywhere 2026-10-13 (user decision; crk_fyers dir already deleted, CRK 'paper' override dropped; code archived to retired/)",
@@ -89,10 +89,14 @@ BOT_REGISTRY: list[dict] = [
     {"bot": "nifty_atm_straddle_scalp_bot", "label": "NIFTY ATM Straddle Scalp",   "type": "Options", "universe": "NIFTY",            "status": "retired",
      "reason": "User decision 2026-11-16: same rules now run in cs_fyers (nifty_straddle_scalp_live); sandbox fills were optimistic (gross ₹78.6k vs ₹6.1k under book fills, 41 days). History kept, label as sandbox-optimistic",
      "status_date": "2026-11-16"},
-    {"bot": "atm_poc_reversion_bot",       "label": "ATM POC Reversion",           "type": "Options", "universe": "NIFTY",            "status": "paper"},
-    {"bot": "nifty_ict_fvg_sweep_bot",     "label": "Nifty ICT FVG Sweep",         "type": "Options", "universe": "NIFTY",            "status": "paper",
+    {"bot": "atm_poc_reversion_bot",       "label": "ATM POC Reversion",           "type": "Options", "universe": "NIFTY",            "status": "retired", "workspace": "CS",
+     "reason": "User decision 2026-12-26: Full check of the live rules fails (research/studies/bot_retirement_check)",
+     "status_date": "2026-12-26"},
+    {"bot": "nifty_ict_fvg_sweep_bot",     "label": "Nifty ICT FVG Sweep",         "type": "Options", "universe": "NIFTY",            "status": "retired", "workspace": "CS",
      "review_since": "2026-10-10", "review_target_trades": 20,
-     "review_note": "2026-10-10: ICT FVG + Liquidity Sweep Confluence paper trading bot deployed (k_swing=1, tol=5pt, disp=1.2xATR, 10 lots NRML)."},
+     "review_note": "2026-10-10: ICT FVG + Liquidity Sweep Confluence paper trading bot deployed (k_swing=1, tol=5pt, disp=1.2xATR, 10 lots NRML).",
+     "reason": "User decision 2026-12-26: Stricter second test failed (research/studies/bot_retirement_check)",
+     "status_date": "2026-12-26"},
 
 
     # ── Retired ───────────────────────────────────────────────────────────────

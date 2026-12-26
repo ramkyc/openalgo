@@ -3037,8 +3037,32 @@ _CSF_ALIAS = {"nifty_open_strangle300_rs20": "nifty_open_strangle300_paper",
               "nifty_open_strangle300_leg75": "nifty_open_strangle300_paper"}
 
 
+# Retired 2026-12-26 (user decision); history stays visible. research/studies/bot_retirement_check
+# journal name -> (nav label, table label, universe, why). None = no nav page / same bot as the row above.
+_CSF_RETIRED = {
+    'straddle_scalp_live': ('🤖 Straddle Scalp (cs_fyers)', 'Straddle Scalp (cs_fyers)', 'NIFTY', 'Test repeats; below the 10% post-tax bar'),
+    'nifty_straddle_scalp_live': (None, None, None, None),
+    'sensex_bnf_open_pair_live': ('🤖 Open Pair (cs_fyers)', 'Open Pair', 'SENSEX/BANKNIFTY', 'Old data shows no edge; lost on real trades'),
+    'straddle_spike_fade_paper': ('🤖 Straddle Spike-Fade', 'Straddle Spike-Fade', 'NIFTY/BN/SENSEX', 'Test repeats at 4-8% a year before tax'),
+    'nifty_triple_calendar_paper': ('🤖 Triple Calendar', 'Triple Calendar', 'NIFTY', 'Backtest rejection repeats'),
+    'nifty_expiry_hourly_straddle_live': ('🤖 NIFTY Expiry Hourly Straddle', 'NIFTY Expiry Hourly Straddle', 'NIFTY', 'About 6% a year post-tax'),
+    'nifty_expiry_week_positional_straddle': (None, 'NIFTY Expiry Week Positional Straddle', 'NIFTY', 'About 7% a year post-tax, weak evidence'),
+    'fvg_reversal_paper': ('🤖 FVG Reversal', 'FVG Reversal', 'NIFTY', 'All 48 tested variants lose'),
+    'structure_sell_paper': ('🤖 Structure Sell', 'Structure Sell', 'NIFTY/BN/SENSEX', 'No edge over random entries'),
+    'vwap_rsi_div_sell_paper': ('🤖 VWAP RSI Div Sell', 'VWAP RSI Div Sell', 'NIFTY', 'Failed its test gate'),
+    'put_bwb_paper': ('📆 Put BWB', 'Put BWB NIFTY', 'NIFTY', '2-6.5% a year compounded'),
+    'put_bwb_paper_banknifty': (None, 'Put BWB BANKNIFTY', 'BANKNIFTY', '2-6.5% a year compounded'),
+    'banknifty_atm_carry_sell_paper': ('🤖 BN ATM Carry Sell', 'BN ATM Carry Sell', 'BANKNIFTY', 'Rules chosen after seeing results; fails the gate'),
+    'nifty_ict_fvg_sweep_paper': ('🤖 Nifty ICT FVG Sweep', 'ICT FVG Sweep (cs_fyers)', 'NIFTY', 'Stricter second test failed'),
+    'banknifty_bb_options_crk': ('🤖 BANKNIFTY BB (crk)', 'BANKNIFTY BB Options (crk_fyers)', 'BANKNIFTY', 'Test matching the code loses with realistic fills'),
+}
+_CSF_RETIRED_NAV = {v[0] for v in _CSF_RETIRED.values() if v[0]}
+
+
 def _csf_health(name: str) -> tuple[str, str]:
     name = _CSF_ALIAS.get(name, name)
+    if name in _CSF_RETIRED:
+        return "🛑", "retired 2026-12-26"
     state = _load(SPIKE_FADE_LOGS / f"{name}_state.json") or {}
     today = datetime.now().date().isoformat()
     day = state.get("date") or state.get("trade_date")
@@ -3062,6 +3086,8 @@ def _csf_health(name: str) -> tuple[str, str]:
 def _csf_fleet_rows() -> list[dict]:
     out = []
     for label, name, uni, sess_sql, tr_sql, note in _CSF_FLEET:
+        if name in _CSF_RETIRED:
+            continue
         s = (_paper_db(name, sess_sql) or [{}])[0]
         t = (_paper_db(name, tr_sql) or [{}])[0]
         icon, health = _csf_health(name)
@@ -3127,13 +3153,15 @@ def render_fleet_status():
     retired = [b for b in BOT_LIFECYCLE if _status_in_workspace(b, ws) == "retired"]
     paused  = [b for b in live + paper if b.get("paused")]
     csf     = _csf_fleet_rows()
+    csf_retired = [{"Bot": label, "Universe": uni, "Retired": "26 Dec 2026", "Why": why}
+                   for _, label, uni, why in _CSF_RETIRED.values() if label]
 
     k = st.columns(5)
     k[0].metric("🟢 Live (real money)", len(live))
     k[1].metric("🔬 OpenAlgo paper", len(paper) - len(paused))
     k[2].metric("🧪 cs_fyers paper", len(csf))
     k[3].metric("⏸️ Paused", len(paused))
-    k[4].metric("🗄️ Retired", len(retired))
+    k[4].metric("🗄️ Retired", len(retired) + len(csf_retired))
     st.caption("Real orders only ever go through cs_fyers with its live flag on; fyers_cs OpenAlgo runs in sandbox. "
                "Cards show 30d gross and net (net = gross minus modelled costs, performance.db).")
 
@@ -3156,8 +3184,8 @@ def render_fleet_status():
                "🔴 stale heartbeat · ⚫ not run today.")
     st.dataframe(_pd.DataFrame(csf), hide_index=True, width="stretch")
 
-    with st.expander(f"🗄️ Retired bots ({len(retired)})"):
-        rows = [{"Bot": b["label"], "Universe": b.get("universe", ""), "Retired": b.get("retired") or "—",
+    with st.expander(f"🗄️ Retired bots ({len(retired) + len(csf_retired)})"):
+        rows = csf_retired + [{"Bot": b["label"], "Universe": b.get("universe", ""), "Retired": b.get("retired") or "—",
                  "Why": b.get("reason") or b.get("retired_reason") or ""}
                 for b in sorted(retired, key=lambda x: x.get("status_date") or "", reverse=True)]
         st.dataframe(_pd.DataFrame(rows), hide_index=True, width="stretch")
@@ -15412,9 +15440,8 @@ def main():
         "🤖 NIFTY ATM Straddle Scalp", "🤖 ATM POC Reversion",
         "🤖 Straddle Spike-Fade", "🤖 Structure Sell", "🤖 FVG Reversal", "🤖 EMA Cross Sell",
         "🤖 VWAP RSI Div Sell", "🤖 Straddle Scalp (cs_fyers)", "🤖 Time-Value Seller",
-        "🤖 Nifty ICT FVG Sweep", "🤖 Expiry Straddle Sell", "🤖 Straddle + Wing", "🤖 Open Strangle ±300", "🤖 Open Estimate", "🤖 Open Pair (cs_fyers)", "🤖 BANKNIFTY BB (crk)",
-        "🤖 NIFTY Expiry Hourly Straddle", "🤖 Iron Fly Positional TP",
-        "🤖 NIFTY BTST Option Buying", "🤖 BANKNIFTY BTST Breakout",
+        "🤖 Nifty ICT FVG Sweep", "🤖 Expiry Straddle Sell", "🤖 Open Strangle ±300", "🤖 Open Estimate", "🤖 Open Pair (cs_fyers)", "🤖 BANKNIFTY BB (crk)",
+        "🤖 NIFTY Expiry Hourly Straddle",
     ]
     # _GRP_OPT = DAY TRADING bots only (flat by EOD). Positional bots (held
     # overnight / to expiry) live in _GRP_WK / _GRP_MO by holding horizon.
@@ -15434,9 +15461,12 @@ def main():
     ]
     _GRP_WK  = ["📅 NIFTY Iron Fly Weekly", "📅 SENSEX Iron Fly Weekly",
                 "📅 NIFTY EMA Spread", "📅 SENSEX EMA Spread",
-                "📅 BNF Trend Pullback Positional"]  # multi-day, exits on next regime cross
+                "📅 BNF Trend Pullback Positional",  # multi-day, exits on next regime cross
+                "🤖 Straddle + Wing", "🤖 Iron Fly Positional TP",
+                "🤖 NIFTY BTST Option Buying"]
     _GRP_MO  = ["📅 BANKNIFTY Iron Fly Monthly", "📆 Flat Blue Line Monthly",
-                "📆 BANKNIFTY EMA Spread", "📆 Put BWB", "🤖 BN ATM Carry Sell"]
+                "📆 BANKNIFTY EMA Spread", "📆 Put BWB", "🤖 BN ATM Carry Sell",
+                "🤖 BANKNIFTY BTST Breakout"]
     _GRP_SYS = ["⚙️ Infrastructure", "🎛️ Bot Controls"]
     _GRP_ANA = ["📊 Performance Hub"]
 
@@ -15475,6 +15505,8 @@ def main():
     def _workspace_status(label: str) -> str | None:
         """Effective status ('live'/'paper'/'retired') for label in the
         selected workspace, or None if unmapped/doesn't run here."""
+        if label in _CSF_RETIRED_NAV:
+            return "retired"
         bot_name = _NAV_LABEL_TO_BOT.get(label)
         if bot_name is None:
             return None
@@ -15484,6 +15516,8 @@ def main():
         return _status_in_workspace(meta, selected_ws_id)
 
     def _shown_in_workspace(label: str) -> bool:
+        if label in _CSF_RETIRED_NAV:
+            return False
         bot_name = _NAV_LABEL_TO_BOT.get(label)
         if bot_name is None:
             return True

@@ -5,7 +5,7 @@
 
 | Bot | Status | IS+OOS Sharpe | Win Rate | Net P&L | Research |
 |-----|--------|---------------|----------|---------|----------|
-| **Nifty ICT FVG Sweep Bot** | Paper trading | **3.967 (IS) / 7.097 (OOS)** | **57.9% (IS) / 56.0% (OOS)** | **+₹61,819.13 (Net)** | `options_data/research/ict_fvg_liquidity_sweep_study/` |
+| **Nifty ICT FVG Sweep Bot** | 🛑 Retired 2026-12-26 | **3.967 (IS) / 7.097 (OOS)** | **57.9% (IS) / 56.0% (OOS)** | **+₹61,819.13 (Net)** | `options_data/research/ict_fvg_liquidity_sweep_study/` |
 
 Strategy: **1-min NIFTY spot bars**, Liquidity Sweep of Equal Highs/Lows into adjacent intraday FVG + $1.2\times\text{ATR}$ displacement Break of Structure (BOS). Entry limit at 50% Consequent Encroachment (CE) of new FVG. Execution: 10 Lots BUY ATM Call (bullish) / ATM Put (bearish). Exits: Spot SL at sweep extreme wick, Spot Target at prior BOS level, or EOD 15:15 IST force close. All 10 validation stages complete (IS Sharpe 3.967, OOS Sharpe 7.097, MC stability 95.3%, 0 walk-forward catastrophic folds).
 
@@ -15,7 +15,7 @@ Strategy: **1-min NIFTY spot bars**, Liquidity Sweep of Equal Highs/Lows into ad
 
 | Bot | Status | IS+OOS Sharpe | Win Rate | Net P&L | Research |
 |-----|--------|---------------|----------|---------|----------|
-| **ATM POC Reversion Bot** | Paper trading | **3.005 (IS) / 13.088 (OOS, short-window)** | see `results_summary.md` | net-of-cost, see `results_summary.md` | `options_data/research/atm_opening_range_poc_reversion_study/` |
+| **ATM POC Reversion Bot** | 🛑 Retired 2026-12-26 | **3.005 (IS) / 13.088 (OOS, short-window)** | see `results_summary.md` | net-of-cost, see `results_summary.md` | `options_data/research/atm_opening_range_poc_reversion_study/` |
 
 Full detail: see Bot 23 section below.
 
@@ -202,7 +202,7 @@ Notes:
 | HTF PO3 Bot | NIFTY + BANKNIFTY | 60m/5m/1m | 🚀 Live (fyers_cs) | PO3 + FVG + CISD | 1.5–2× premium | 0.3–0.7× premium | 1 each |
 | Nifty BB Call Sell | NIFTY weekly ATM CE | 5-min | 🛑 Retired 2026-12-26 | Close > BB(30, 3σ) before 10:30 | 2× premium | 30% premium decay | 10 |
 | Nifty BB Overbought | NIFTY weekly ATM PE | 5-min | 🛑 Retired 2026-12-26 | Close > BB(30, 3σ) | 2× premium | 30% premium decay | 1 |
-| Nifty Trend Seller | NIFTY weekly ATM PE/CE | 1-min | 🔬 Analyze | ADX + RSI + MACD | 2× premium | EOD (theta decay) | 1 per leg |
+| Nifty Trend Seller | NIFTY weekly ATM PE/CE | 1-min | 🛑 Retired 2026-12-26 | ADX + RSI + MACD | 2× premium | EOD (theta decay) | 1 per leg |
 | SENSEX Trend Seller | SENSEX weekly ATM CE | 1-min | 🔬 Analyze | ADX + RSI + MACD (short only) | 2× premium | EOD (theta decay) | 1 |
 | BANKNIFTY BB Options | BANKNIFTY monthly ATM CE/PE | 1-min option premium | Retired 2026-09-26 | Premium close > BB(20, 2σ) upper | 1.5× premium | SMA reversion | 1 (skip expiry days) |
 | **BNF BB Opening Candle** | BNF CE+PE (monthly) + SENSEX PE (weekly) | 1-min option (09:15 only) | 🗄️ Retired 2026-10-13 | 09:15 High > BB(20,2σ) → SELL LIMIT @ (C+H)/2 | fill +10 pts | Evolving 20-bar SMA | 1 per leg (3 legs simultaneously) |
@@ -382,7 +382,9 @@ Notes:
 
 ---
 
-## 5. Nifty Trend Seller Bot — 🔬 Analyze
+## 5. Nifty Trend Seller Bot — 🛑 Retired 2026-12-26
+
+User decision: old test re-run is weaker (about 1% a year). See `research/studies/bot_retirement_check`.
 
 **Universe:** NIFTY weekly ATM PE/CE (both legs independently)
 **Timeframe:** 1-minute bars (live WebSocket feed)
@@ -1286,9 +1288,11 @@ Verdict: **APPROVED FOR PAPER TRADING** (all 0-11 stages pass).
 
 ---
 
-## Bot 23 — ATM Opening-Range POC Reversion Bot
+## Bot 23 — ATM Opening-Range POC Reversion Bot — 🛑 Retired 2026-12-26
 
-*Added: 2026-08-29 | Status: Paper trading | Research: [results_summary.md](../../../Developer/options_data/research/atm_opening_range_poc_reversion_study/results_summary.md)*
+User decision: full check of the live rules fails. See `research/studies/bot_retirement_check`.
+
+*Added: 2026-08-29 | Status: Retired 2026-12-26 | Research: [results_summary.md](../../../Developer/options_data/research/atm_opening_range_poc_reversion_study/results_summary.md)*
 
 ### Overview
 
