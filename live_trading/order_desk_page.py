@@ -84,26 +84,47 @@ def render_trade_mode_control() -> None:
     for m in modes:
         bot, live = m["bot"], m["mode"] == "live"
         note = f" · from {m['source']}" if m["source"] != "switch" else f" · set {m['set_at'][:16]}"
-        title = f"{'🔴 LIVE' if live else '🟢 PAPER'} · {m['label']} · {accounts.get(m['broker'], m['broker'])} · {m['lots']} lots{note}"
+        book = m.get("accounts") or [{"broker": m["broker"], "lots": m["lots"]}]
+        where = ", ".join(f"{accounts.get(r['broker'], r['broker'])} {r['lots']} lots" for r in book)
+        title = f"{'🔴 LIVE' if live else '🟢 PAPER'} · {m['label']} · {where}{note}"
         with st.expander(title):
             if m["error"]:
                 st.error(f"Switch file unreadable, so the bot stays on paper: {m['error']}")
             if m["open_position"]:
                 st.warning(f"Cannot change now: {m['open_position']}.")
-            c1, c2 = st.columns(2)
-            broker = c1.selectbox("Account", m["brokers"], index=m["brokers"].index(m["broker"]),
-                                  format_func=lambda a: accounts.get(a, a), key=f"tm_b_{bot}")
-            lots = c2.number_input("Lots", 1, m["max_lots"], m["lots"], key=f"tm_l_{bot}",
-                                   disabled=not m["lots_editable"])
-            if broker not in status["tested"]:
-                st.info("This account has not passed its one-lot test on the Order Desk page.")
+            if m.get("multi"):
+                st.caption("Tick each account and set its lots. Live places one trade per ticked account; "
+                           "paper stays a single trade at the first ticked account's lots.")
+                current = {r["broker"]: r["lots"] for r in book}
+                picks = []
+                for account in m["brokers"]:
+                    c1, c2 = st.columns([3, 1])
+                    on = c1.checkbox(accounts.get(account, account), account in current, key=f"tm_on_{bot}_{account}")
+                    lots = c2.number_input("Lots", 1, m["max_lots"], current.get(account, m["max_lots"]),
+                                           key=f"tm_l_{bot}_{account}", disabled=not on,
+                                           label_visibility="collapsed")
+                    if on:
+                        picks.append({"broker": account, "lots": int(lots)})
+            else:
+                c1, c2 = st.columns(2)
+                broker = c1.selectbox("Account", m["brokers"], index=m["brokers"].index(m["broker"]),
+                                      format_func=lambda a: accounts.get(a, a), key=f"tm_b_{bot}")
+                lots = c2.number_input("Lots", 1, m["max_lots"], m["lots"], key=f"tm_l_{bot}",
+                                       disabled=not m["lots_editable"])
+                picks = [{"broker": broker, "lots": int(lots)}]
+            untested = [accounts.get(r["broker"], r["broker"]) for r in picks if r["broker"] not in status["tested"]]
+            if untested:
+                st.info("Not yet passed the one-lot test on the Order Desk page (needed to go live): "
+                        + ", ".join(untested))
             confirm = st.text_input(f"To go live, type: LIVE {bot}", key=f"tm_c_{bot}")
             b1, b2 = st.columns(2)
-            body = {"bot": bot, "broker": broker, "lots": int(lots), "confirm": confirm,
+            first = picks[0] if picks else {"broker": m["broker"], "lots": m["lots"]}
+            body = {"bot": bot, **first, "accounts": picks, "confirm": confirm,
                     "token": st.session_state.get("od_token")}
             go_live = b1.button("Go LIVE", key=f"tm_live_{bot}",
-                                disabled=not (armed and confirm.strip() == f"LIVE {bot}") or bool(m["open_position"]))
-            to_paper = b2.button("Set to Paper", key=f"tm_paper_{bot}", disabled=bool(m["open_position"]))
+                                disabled=not (armed and picks and confirm.strip() == f"LIVE {bot}") or untested != []
+                                or bool(m["open_position"]))
+            to_paper = b2.button("Set to Paper", key=f"tm_paper_{bot}", disabled=not picks or bool(m["open_position"]))
             if go_live or to_paper:
                 _, err = _call("POST", "/mode", body={**body, "mode": "live" if go_live else "paper"})
                 if err:

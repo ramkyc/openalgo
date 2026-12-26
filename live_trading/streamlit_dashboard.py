@@ -12985,23 +12985,27 @@ def render_range_lock_panel(ltps: dict):
     st.markdown("## 🤖 NIFTY Range Lock")
     st.caption("Sells the ~₹16 call and put and buys the ~₹2 hedges at 09:35, every trading day · 1.5x stop per short · "
                "day stop and profit lock · flat at 15:14. Paper or live is set on the 🎛️ Bot Controls page.")
-    state = _load(SPIKE_FADE_LOGS / f"{BOT}_state.json") or {}
+    # one file for paper, one more per live account; show the newest day's
+    states = [x for x in (_load(f) for f in sorted(SPIKE_FADE_LOGS.glob(f"{BOT}_state*.json"))) if x]
+    latest = max((x.get("date", "") for x in states), default="")
+    states = [x for x in states if x.get("date", "") == latest]
     tab_today, tab_stats, tab_research, tab_logs = st.tabs(
         ["📊 Today", "📒 Journal & stats", "📖 Research Findings", "📜 Logs"], on_change="rerun")
     if tab_today.open:
         with tab_today:
-            if not state:
+            if not states:
                 st.warning("No state file yet: the bot has not run.")
-            c = st.columns(4)
-            c[0].metric("Mode", state.get("mode", "—")); c[1].metric("Phase", state.get("phase", "—"))
-            c[2].metric("Trade date", state.get("date", "—")); c[3].metric("Broker", state.get("broker", "—"))
-            if state.get("reason"):
-                st.info(state["reason"])
-            if state.get("phase") == "HALTED":
-                st.error("HALTED: check the broker's positions by hand.")
-            legs = [{"leg": k, **v} for k, v in (state.get("legs") or {}).items()]
-            if legs:
-                st.dataframe(_pd.DataFrame(legs), hide_index=True, width="stretch")
+            for state in states:
+                c = st.columns(4)
+                c[0].metric("Mode", state.get("mode", "—")); c[1].metric("Phase", state.get("phase", "—"))
+                c[2].metric("Trade date", state.get("date", "—")); c[3].metric("Account", state.get("broker", "—"))
+                if state.get("reason"):
+                    st.info(state["reason"])
+                if state.get("phase") == "HALTED":
+                    st.error(f"HALTED: check positions at {state.get('broker')} by hand.")
+                legs = [{"leg": k, **v} for k, v in (state.get("legs") or {}).items()]
+                if legs:
+                    st.dataframe(_pd.DataFrame(legs), hide_index=True, width="stretch")
             ev = _paper_db(BOT, "SELECT ts, kind, data FROM events ORDER BY id DESC LIMIT 20")
             if ev:
                 st.markdown("**Recent events**"); st.dataframe(_pd.DataFrame(ev), hide_index=True, width="stretch")
@@ -13009,12 +13013,21 @@ def render_range_lock_panel(ltps: dict):
         with tab_stats:
             mode = st.radio("Book", ["PAPER", "LIVE"], horizontal=True, key="rl_book")
             df = _pd.DataFrame(_paper_db(BOT, "SELECT * FROM sessions WHERE status='TRADED' AND mode=?", (mode,)))
+            account = None
+            if mode == "LIVE" and not df.empty and df["broker"].nunique() > 1:
+                account = st.selectbox("Account", ["All accounts", *sorted(df["broker"].unique())], key="rl_account")
+                account = None if account == "All accounts" else account
+                if account:
+                    df = df[df["broker"] == account]
             if not df.empty:
                 vix = _pd.to_numeric(df["vix"], errors="coerce")
                 df["vix_bucket"] = _pd.cut(vix, [0, 13, 16, 20, 100], labels=["<13", "13-16", "16-20", ">20"]).astype(str)
                 from live_trading.shared.hurdle import hurdle_line
-                st.caption(hurdle_line(float(df["net_pnl"].sum()), 2_000_000, str(df["date"].min()), date.today())
-                           + " Capital assumed: ₹20L for 10 lots.")
+                lots = _pd.to_numeric(df["lots"], errors="coerce")
+                lots = lots.groupby(df["broker"]).max().sum() if mode == "LIVE" else lots.max()
+                capital = 200_000 * float(lots)          # ₹2L a lot, as in the study
+                st.caption(hurdle_line(float(df["net_pnl"].sum()), capital, str(df["date"].min()), date.today())
+                           + f" Capital assumed: ₹{capital / 1e5:.0f}L for {lots:.0f} lots.")
             _journal_view(df, f"{BOT}_{mode}", net="net_pnl", gross="gross_pnl",
                           groups=[("reason", "By exit reason"), ("dte", "By DTE"), ("expiry_day", "Expiry day"),
                                   ("legs_stopped", "By shorts stopped"), ("vix_bucket", "By VIX at entry")],
@@ -13022,6 +13035,8 @@ def render_range_lock_panel(ltps: dict):
                                     "max_mark_pts", "min_mark_pts", "armed", "reason", "gross_pnl", "costs", "net_pnl"],
                           net_note="One row per day (four legs together). Net = fills minus modelled charges.")
             legs = _paper_db(BOT, "SELECT * FROM trades WHERE mode=? ORDER BY date DESC, leg LIMIT 200", (mode,))
+            if account:
+                legs = [r for r in legs if r["broker"] == account]
             if legs:
                 lf = _pd.DataFrame(legs)
                 st.metric("Total slippage vs signal price",
