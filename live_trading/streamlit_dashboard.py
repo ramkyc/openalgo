@@ -8511,6 +8511,30 @@ def _nifty_macd_map_entry_decision_trail(entry_time: str, n: int = 6) -> list[di
     return matched[-n:]
 
 
+def _nifty_macd_map_status(state: dict, now: datetime) -> tuple[bool, str, str, str]:
+    """(in_window, icon, message, colour) for the MACD Map status banner.
+
+    Judged from the IST clock: the bot's `indicators.in_window` only exists once
+    a bar has been evaluated, so it reads False on a day the session never starts.
+    """
+    hhmm = now.strftime("%H:%M")
+    in_window = now.weekday() < 5 and "09:30" <= hhmm <= "14:00"
+    if state.get("active_pe") or state.get("active_ce"):
+        return in_window, "📌", "IN POSITION", "#7b61ff"
+    try:
+        age = (now - datetime.fromisoformat(state.get("updated_at", ""))).total_seconds()
+    except (ValueError, TypeError):
+        age = float("inf")
+    if age > 60:
+        return in_window, "🔌", "BOT NOT UPDATING — state file is stale", "#ff4b4b"
+    if now.weekday() < 5 and "09:16" <= hhmm <= "15:30" and not state.get("expiry"):
+        return (in_window, "⏸", "NOT TRADING — no expiry with 2–7 DTE available (see Logs)",
+                "#ffab00")
+    if in_window:
+        return in_window, "🟢", "IN WINDOW — scanning for signal", "#00c875"
+    return in_window, "⏸", "OUT OF WINDOW (09:30–14:00 only)", "#94a3b8"
+
+
 def render_nifty_macd_map_panel(ltps: dict):
     """
     Three-tab panel for the NIFTY MACD Map Bot:
@@ -8564,13 +8588,8 @@ def render_nifty_macd_map_panel(ltps: dict):
                 cross_dn   = indicators.get("prev_cross_dn", False)
 
                 # Status banner
-                has_pos = bool(active_pe or active_ce)
-                if has_pos:
-                    banner_icon, banner_msg, banner_col = "📌", "IN POSITION", "#7b61ff"
-                elif in_window:
-                    banner_icon, banner_msg, banner_col = "🟢", "IN WINDOW — scanning for signal", "#00c875"
-                else:
-                    banner_icon, banner_msg, banner_col = "⏸", "OUT OF WINDOW (09:30–14:00 only)", "#94a3b8"
+                in_window, banner_icon, banner_msg, banner_col = _nifty_macd_map_status(
+                    state, datetime.now())
 
                 updated_fmt = updated_at[:19].replace("T", " ")
                 st.markdown(

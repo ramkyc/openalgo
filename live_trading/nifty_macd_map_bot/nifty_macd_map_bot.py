@@ -363,6 +363,8 @@ class NiftyMacdMapBot:
                 logger.warning("  History load: no data returned — running cold start.")
                 return
 
+            # Init is retried until it succeeds; don't stack the history twice.
+            self.bars.clear()
             for row in hist:
                 self.bars.append({
                     "open":  float(row["open"]),
