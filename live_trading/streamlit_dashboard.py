@@ -1559,6 +1559,55 @@ def _render_today_trades_detail(trades: list[dict], compact: bool = False) -> No
 #  SECTION 2 — PORTFOLIO SNAPSHOT (all bots combined)
 # ══════════════════════════════════════════════════════════════════════════════
 
+def _render_csf_table(rows: list[dict], closed: bool) -> None:
+    cols = ["Bot", "Symbol", "Side", "Qty", "Entry ₹"] + (["Exit ₹", "Net ₹"] if closed else []) + ["Since"]
+    money = lambda v: "—" if pd.isna(v) else f"₹{v:,.2f}"
+    df = pd.DataFrame(rows)[cols]
+    st.dataframe(df.style.format({c: money for c in ("Entry ₹", "Exit ₹", "Net ₹") if c in cols}
+                                 | {"Qty": lambda v: "—" if pd.isna(v) else f"{v:,.0f}"}),
+                 width="stretch", hide_index=True)
+
+
+def _render_csf_mode(open_rows: list[dict], closed_rows: list[dict], empty_text: str) -> None:
+    """One mode's cs_fyers rows with its own totals. Live and paper are never added together."""
+    if not open_rows and not closed_rows:
+        st.caption(empty_text)
+        return
+    nets = [r["Net ₹"] for r in closed_rows if r["Net ₹"] is not None]
+    c1, c2, c3 = st.columns(3)
+    c1.metric("Open positions", len(open_rows))
+    c2.metric("Closed today", len(closed_rows))
+    c3.metric("Realized net P&L", f"₹{sum(nets):+,.0f}" if nets else "—",
+              help="After costs. Open positions are not included.")
+    if open_rows:
+        st.markdown("**Open**")
+        _render_csf_table(open_rows, closed=False)
+    if closed_rows:
+        st.markdown("**Closed today**")
+        _render_csf_table(closed_rows, closed=True)
+    if len(nets) < len(closed_rows):
+        st.caption(f"{len(closed_rows) - len(nets)} closed leg(s) have no net P&L of their own and are not in the total.")
+
+
+def _render_csf_sections() -> None:
+    """Live (real money) from cs_fyers, then the start of the Paper section with the cs_fyers paper bots."""
+    from live_trading.csf_snapshot import LIVE, PAPER, collect
+    open_rows, closed_rows, warnings = collect(SPIKE_FADE_LOGS)
+    pick = lambda rows, mode: [r for r in rows if r["Mode"] == mode]
+
+    st.markdown("### 🔴 Live (real money)")
+    _render_csf_mode(pick(open_rows, LIVE), pick(closed_rows, LIVE), "No live positions or trades today.")
+    st.markdown("---")
+    st.markdown("### 📝 Paper")
+    st.markdown("#### cs_fyers bots")
+    _render_csf_mode(pick(open_rows, PAPER), pick(closed_rows, PAPER), "No paper positions or trades today.")
+    st.caption("Open cs_fyers positions show no live price or MTM here; see the bot's own page.")
+    for warning in warnings:
+        st.caption(f"⚠️ {warning}")
+    st.markdown("---")
+    st.markdown("#### OpenAlgo sandbox bots")
+
+
 def render_portfolio_snapshot(ltps: dict, positionbook: dict | None = None):
     st.subheader("💰 Portfolio Snapshot")
 
@@ -2444,9 +2493,11 @@ def render_portfolio_snapshot(ltps: dict, positionbook: dict | None = None):
                         "Qty": traded_qty, "Net P&L ₹": pnl, "Reason": "broker record",
                     })
 
+    _render_csf_sections()
+
     # ── Nothing at all ─────────────────────────────────────────────────────────
     if not open_rows and not closed_rows:
-        st.info("No positions today across any bot.")
+        st.info("No positions today across the OpenAlgo sandbox bots.")
         return
 
     # ── Compute totals for summary cards ──────────────────────────────────────
@@ -2462,7 +2513,7 @@ def render_portfolio_snapshot(ltps: dict, positionbook: dict | None = None):
     c1, c2, c3, c4 = st.columns(4)
     c1.metric("🟢 Open Positions",  len(open_rows))
     c2.metric("📁 Closed Today",    len(closed_rows), help=wr_str)
-    c3.metric("Live MTM",
+    c3.metric("Open MTM (paper)",
               f"{'+'if live_mtm>=0 else ''}₹{live_mtm:,.0f}",
               delta=None)
     c4.metric("Realized P&L",
@@ -2512,7 +2563,7 @@ def render_portfolio_snapshot(ltps: dict, positionbook: dict | None = None):
             .format({"Combined MTM ₹": _fmt_pnl})
         )
         st.dataframe(styled_grouped, width='stretch', hide_index=True)
-        st.markdown(_subtotal_html("Live MTM subtotal", live_mtm), unsafe_allow_html=True)
+        st.markdown(_subtotal_html("Open MTM subtotal", live_mtm), unsafe_allow_html=True)
 
         # One expander per multi-leg strategy — click to reveal just its own legs.
         # Single-leg "strategies" already show their full info in the summary row
@@ -2539,7 +2590,7 @@ def render_portfolio_snapshot(ltps: dict, positionbook: dict | None = None):
                 st.dataframe(styled_leg, width='stretch', hide_index=True)
     else:
         st.markdown("#### 🟢 Open Positions")
-        st.caption("No live positions right now.")
+        st.caption("No open sandbox positions right now.")
 
     st.markdown("---")
 
@@ -2610,7 +2661,7 @@ def render_portfolio_snapshot(ltps: dict, positionbook: dict | None = None):
         f'<div style="margin-top:16px;padding:12px 18px;border-radius:8px;'
         f'background:{gt_bg};border:1px solid {gt_color};border-left:3px solid {gt_color};">'
         f'<span style="font-size:0.82em;font-weight:700;text-transform:uppercase;'
-        f'letter-spacing:0.07em;color:#7290b8;">Total Gross MTM (all bots)</span>'
+        f'letter-spacing:0.07em;color:#7290b8;">Total Gross MTM (OpenAlgo sandbox only)</span>'
         f'&nbsp;&nbsp;&nbsp;'
         f'<span style="font-size:1.35em;font-weight:700;color:{gt_color};">'
         f'{gt_sign}₹{grand_total:,.0f}</span>'
