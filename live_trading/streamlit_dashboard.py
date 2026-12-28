@@ -14340,7 +14340,8 @@ Sold at the bid, bought back at the ask. An edge check against 5-day realised vo
 """)
     if tab_stats.open:
         with tab_stats:
-            closed = _paper_db(BOT, "SELECT * FROM legs WHERE net_rs IS NOT NULL")
+            closed = _paper_db(BOT, "SELECT l.* FROM legs l JOIN baskets b ON b.date = l.date AND b.cohort = l.cohort "
+                                    "WHERE b.status = 'CLOSED' AND l.net_rs IS NOT NULL")
             if not closed:
                 st.info("No closed legs yet.")
             else:
