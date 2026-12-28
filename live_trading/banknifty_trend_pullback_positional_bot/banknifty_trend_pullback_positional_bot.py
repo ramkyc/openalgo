@@ -103,6 +103,9 @@ from live_trading.shared.telegram_notifier import send_async
 from live_trading.shared.trade_logger      import log_trade_to_db
 from live_trading.shared.decision_logger   import DecisionLogger
 from live_trading.shared.tick_watchdog     import TickWatchdog
+from live_trading.shared import bot_status
+from live_trading.shared.transaction_costs import compute_round_trip_cost
+from live_trading.banknifty_trend_pullback_positional_bot import board_status
 
 # -- Logging ---------------------------------------------------------------------
 LOGS_DIR = Path(__file__).parent.parent / "logs"
@@ -506,6 +509,10 @@ class TrendPullbackPositionalBot:
 
         self._last_bar_ts: pd.Timestamp | None = None   # 15-min WS boundary tracker
         self._ltp: float = 0.0
+        self.status = bot_status.Publisher("banknifty_trend_pullback_positional_bot", LOGS_DIR)
+        self.board_ltp = 0.0      # Read by board_status only.
+        self.pnl_today = 0.0
+        self.trades_today = 0
         self._exit_lock = asyncio.Lock()
 
         # Decision-state logging (jsonl + throttled heartbeat)
@@ -976,6 +983,9 @@ class TrendPullbackPositionalBot:
                 strategy_type="options", direction="sell",
             )
             self.position = None
+            self.pnl_today += gross_pnl - compute_round_trip_cost(pos.credit, exit_fill, pos.quantity)
+            self.trades_today += 1
+            self.board_ltp = 0.0
             # Only one trade per aligned-regime episode -- do not re-scan for a
             # second pullback in the same still-open regime after any exit that
             # is not itself a regime transition (regime_end already resets this
@@ -1018,6 +1028,7 @@ class TrendPullbackPositionalBot:
             ltp = get_option_ltp(pos.opt_symbol, pos.exchange, API_KEY)
             if ltp <= 0:
                 continue
+            self.board_ltp = float(ltp)
 
             if ltp <= pos.tgt_level:
                 logger.info(f"  Target: {pos.opt_symbol} LTP={ltp:.2f} <= TGT={pos.tgt_level:.2f}")
@@ -1103,6 +1114,11 @@ class TrendPullbackPositionalBot:
 
     # -- Main run ----------------------------------------------------------------------
 
+    async def _publish_status_loop(self) -> None:
+        while True:
+            self.status.publish(lambda: board_status.books(self))
+            await asyncio.sleep(10)
+
     async def run(self) -> None:
         _acquire_pid_lock()
         logger.info(f"Starting {STRATEGY_NAME} -- {date.today()}")
@@ -1133,6 +1149,7 @@ class TrendPullbackPositionalBot:
             self._ws_loop(),
             self._exit_monitor_loop(),
             self._confirm_monitor_loop(),
+            self._publish_status_loop(),
             self._watchdog.watch_loop(),
         )
 

@@ -85,6 +85,8 @@ from live_trading.shared.telegram_notifier import send_async
 from live_trading.shared.trade_logger      import log_trade_to_db
 from live_trading.shared.decision_logger   import DecisionLogger
 from live_trading.shared.tick_watchdog     import TickWatchdog
+from live_trading.shared import bot_status
+from live_trading.bb_mean_reversion_bot import board_status
 
 # ── Logging ───────────────────────────────────────────────────────────────────
 LOGS_DIR = Path(__file__).parent.parent / "logs"
@@ -476,6 +478,9 @@ class BbMeanReversionBot:
 
         # Dashboard snapshot
         self.bb_snapshot: dict = {}
+        self.status = bot_status.Publisher("bb_mean_reversion_bot", LOGS_DIR)
+        self.pnl_today = 0.0      # Read by board_status only.
+        self.trades_today = 0
 
         # Decision-state logging (jsonl + throttled heartbeat)
         self._dlog = DecisionLogger(DECISION_LOG, heartbeat_secs=HEARTBEAT_SECS, bot_logger=logger)
@@ -1067,6 +1072,8 @@ class BbMeanReversionBot:
         net_pnl = gross_pnl - cost
 
         won    = net_pnl > 0
+        self.pnl_today += net_pnl
+        self.trades_today += 1
         emoji  = "🟢" if won else "🔴"
         pct    = (exit_opt - entry_opt) / entry_opt * 100 if entry_opt > 0 else 0
 
@@ -1257,6 +1264,7 @@ class BbMeanReversionBot:
                 }, default=str))
             except Exception:
                 pass
+            self.status.publish(lambda: board_status.books(self))
             await asyncio.sleep(2)
 
     # ══════════════════════════════════════════════════════════════════════════
@@ -1407,3 +1415,4 @@ if __name__ == "__main__":
         asyncio.run(bot.main_loop())
     except KeyboardInterrupt:
         logger.info("Stop signal received — bot terminated.")
+    bot.status.publish(lambda: board_status.books(bot), final=True)

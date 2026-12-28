@@ -42,6 +42,7 @@ import logging
 import os
 import re
 import sys
+import time
 from collections import deque
 from datetime import datetime, timedelta, time as dt_time
 from pathlib import Path
@@ -65,6 +66,8 @@ from live_trading.shared.telegram_notifier import send_async
 from live_trading.shared.trade_logger import log_trade_to_db
 from live_trading.shared.decision_logger import DecisionLogger
 from live_trading.shared.tick_watchdog   import TickWatchdog
+from live_trading.shared import bot_status
+from live_trading.nifty_gex_ict_v2_bot import board_status
 from services.option_chain_service import get_option_chain
 from live_trading.nifty_gex_ict_v2_bot.study_gex import study_gex_chain
 
@@ -386,6 +389,11 @@ class NiftyGexIctV2Bot:
         self.wins_today = 0
         self.pnl_today = 0.0
 
+        # Live Board feed (display only)
+        self.status = bot_status.Publisher("nifty_gex_ict_v2_bot", LOGS_DIR)
+        self.board_ltp = 0.0
+        self._board_ltp_at = 0.0
+
         # Decision-state logging (jsonl + throttled heartbeat)
         self._dlog = DecisionLogger(DECISION_LOG, heartbeat_secs=HEARTBEAT_SECS, bot_logger=logger)
 
@@ -489,7 +497,23 @@ class NiftyGexIctV2Bot:
                 }, default=str))
             except Exception:
                 pass
+            await self._refresh_board_ltp()
+            self.status.publish(lambda: board_status.books(self))
             await asyncio.sleep(2)
+
+    async def _refresh_board_ltp(self) -> None:
+        """Option price for the Live Board's MTM, at most every 30 s while a trade is open."""
+        if not self.active_trade:
+            self.board_ltp, self._board_ltp_at = 0.0, 0.0
+            return
+        if time.monotonic() - self._board_ltp_at < 30:
+            return
+        self._board_ltp_at = time.monotonic()
+        try:
+            self.board_ltp = await asyncio.to_thread(
+                get_option_ltp, self.active_trade["symbol"], OPT_EXCHANGE, API_KEY)
+        except Exception:
+            logger.debug("board price fetch failed", exc_info=True)
 
     # ── Warm-up ───────────────────────────────────────────────────────────────
 
@@ -1101,3 +1125,5 @@ if __name__ == "__main__":
         asyncio.run(bot.main_loop())
     except KeyboardInterrupt:
         logger.info("Stop signal received -- bot terminated.")
+    else:
+        bot.status.publish(lambda: board_status.books(bot), final=True)

@@ -1,0 +1,195 @@
+import json
+import sqlite3
+import sys
+from datetime import datetime
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
+from live_trading import live_board as lb  # noqa: E402
+from live_trading.shared import bot_status as bs  # noqa: E402
+
+NOW = datetime(2026, 12, 29, 10, 0, 0)  # Tuesday, market open
+EVENING = datetime(2026, 12, 29, 17, 0, 0)
+EMA = "ema_cross_sell_paper"
+
+
+def _publish(
+    folder: Path,
+    bot: str,
+    books: list,
+    at: datetime = NOW,
+    *,
+    final: bool = False,
+    switch_setting: str = "",
+) -> None:
+    bs.Publisher(bot, folder, now=lambda: at).publish(
+        lambda: books, final=final, switch_setting=switch_setting
+    )
+
+
+def _held(ltp: float | None = 90.0) -> dict:
+    return bs.position(
+        "CE", [bs.leg("CE", "SELL", 650, 100.0, ltp)], sl=bs.level("+50%", 150.0, ltp)
+    )
+
+
+def _rows(
+    tmp_path: Path, now: datetime = NOW, mode: str = bs.SANDBOX, switches: dict | None = None
+) -> list[lb.Row]:
+    rows, _ = lb.build_rows(tmp_path / "cs", tmp_path / "oa", now, mode, switches)
+    return rows
+
+
+def _one(rows: list, key: str) -> list[lb.Row]:
+    return [r for r in rows if r.key == key]
+
+
+def _dirs(tmp_path: Path) -> tuple[Path, Path]:
+    for name in ("cs", "oa"):
+        (tmp_path / name).mkdir()
+    return tmp_path / "cs", tmp_path / "oa"
+
+
+def test_helper_writes_atomically_and_never_raises(tmp_path: Path) -> None:
+    pub = bs.Publisher("x", tmp_path)
+    pub.publish(lambda: [bs.book(bs.WAITING, "soon")])
+    assert json.loads((tmp_path / "x_status.json").read_text())["books"][0]["status"] == bs.WAITING
+    assert not list(tmp_path.glob("*.tmp"))
+    bs.Publisher("y", tmp_path).publish(
+        lambda: 1 / 0  # type: ignore[arg-type, return-value]
+    )  # a bug in the builder must not reach the bot
+    bs.Publisher("z", tmp_path / "missing" / "dir").publish(lambda: [object()])  # type: ignore[list-item]
+
+
+def test_every_bot_appears_with_nothing_published(tmp_path: Path) -> None:
+    _dirs(tmp_path)
+    rows = _rows(tmp_path)
+    assert {r.key for r in rows} == {b.key for b in lb.ROSTER}
+    assert {r.status for r in rows} == {lb.NOT_STARTED}
+
+
+def test_sort_order_and_money_kept_apart(tmp_path: Path) -> None:
+    cs, _ = _dirs(tmp_path)
+    _publish(
+        cs,
+        EMA,
+        [
+            bs.book(bs.IN_TRADE, "paper", positions=[_held()], realised_today_rs=100.0),
+            bs.book(
+                bs.IN_TRADE,
+                "live",
+                mode=bs.LIVE,
+                account_id="fyers-sumana",
+                account_label="Fyers (Sumana)",
+                lots=1,
+                positions=[_held(110.0)],
+                realised_today_rs=-50.0,
+            ),
+        ],
+    )
+    _publish(
+        cs,
+        "nifty_range_lock",
+        [
+            bs.book(bs.WAITING, "09:35", mode=bs.LIVE, account_label="Zerodha", lots=2),
+            bs.book(bs.NOT_TODAY, "no", mode=bs.LIVE, account_label="Dhan", lots=1),
+        ],
+    )
+    _publish(cs, "time_value_sell_paper", [bs.book(bs.DONE, "done", realised_today_rs=5.0)])
+    _publish(cs, "open_estimate_paper", [bs.book(bs.MISSED, "late")])
+    _publish(cs, "nifty_btst_option_buying", [bs.book(bs.ATTENTION, "halted")])
+    rows = _rows(tmp_path)
+    order = [lb.ORDER.index(r.status) for r in rows]
+    assert order == sorted(order)
+    assert [r.mode for r in _one(rows, EMA)] == [bs.LIVE, bs.PAPER]
+    t = lb.totals(rows)
+    assert t["Paper"]["mtm"] == 6500.0 and t["Paper"]["realised"] == 105.0
+    assert t["Live"]["mtm"] == -6500.0 and t["Live"]["realised"] == -50.0
+    accounts = {a["Account"]: a for a in lb.by_account(rows)}
+    assert set(accounts) == {"Fyers (Sumana)", "Zerodha", "Dhan"}
+    assert (
+        accounts["Fyers (Sumana)"]["Open lots"] == 1
+        and accounts["Fyers (Sumana)"]["Open MTM ₹"] == -6500.0
+    )
+
+
+def test_stale_and_unpriced_need_attention_only_while_market_is_open(tmp_path: Path) -> None:
+    cs, _ = _dirs(tmp_path)
+    _publish(
+        cs,
+        EMA,
+        [bs.book(bs.IN_TRADE, "held", positions=[_held()])],
+        at=datetime(2026, 12, 29, 9, 55),
+    )
+    assert _one(_rows(tmp_path), EMA)[0].status == bs.ATTENTION
+    assert _one(_rows(tmp_path, now=EVENING), EMA)[0].status == bs.IN_TRADE
+    _publish(cs, EMA, [bs.book(bs.IN_TRADE, "held", positions=[_held(None)])])
+    row = _one(_rows(tmp_path), EMA)[0]
+    assert row.status == bs.ATTENTION and row.mtm is None and "no price" in row.headline
+
+
+def test_deliberate_exit_is_not_stale(tmp_path: Path) -> None:
+    cs, _ = _dirs(tmp_path)
+    _publish(cs, EMA, [bs.book(bs.DONE, "finished")], at=datetime(2026, 12, 29, 9, 30), final=True)
+    assert _one(_rows(tmp_path), EMA)[0].status == bs.DONE
+
+
+def test_yesterday_status(tmp_path: Path) -> None:
+    cs, _ = _dirs(tmp_path)
+    before = datetime(2026, 12, 28, 15, 30)
+    _publish(
+        cs,
+        "nifty_btst_option_buying",
+        [bs.book(bs.IN_TRADE, "carried", positions=[_held()])],
+        at=before,
+        final=True,
+    )
+    _publish(cs, EMA, [bs.book(bs.DONE, "finished", realised_today_rs=9.0)], at=before, final=True)
+    rows = _rows(tmp_path, now=datetime(2026, 12, 29, 8, 0))
+    carried, idle = _one(rows, "nifty_btst_option_buying")[0], _one(rows, EMA)[0]
+    assert carried.status == bs.IN_TRADE and carried.note.startswith("as of 28 Dec")
+    assert idle.status == lb.NOT_STARTED and idle.realised is None
+
+
+def test_changed_switch_keeps_the_positions_mode(tmp_path: Path) -> None:
+    cs, _ = _dirs(tmp_path)
+    _publish(
+        cs,
+        "nifty_btst_option_buying",
+        [bs.book(bs.IN_TRADE, "held", mode=bs.LIVE, positions=[_held()])],
+    )
+    row = _one(
+        _rows(tmp_path, switches={"nifty_btst_option_buying": "paper"}), "nifty_btst_option_buying"
+    )[0]
+    assert row.mode == bs.LIVE and row.note == "switch: PAPER from next start"
+
+
+def test_openalgo_mode_comes_from_openalgo_not_the_bot(tmp_path: Path) -> None:
+    _, oa = _dirs(tmp_path)
+    key = "nifty_gex_ict_v2_bot"
+    _publish(oa, key, [bs.book(bs.WAITING, "break", mode=bs.PAPER)])
+    assert _one(_rows(tmp_path, mode=bs.LIVE), key)[0].mode == bs.LIVE
+    row = _one(_rows(tmp_path, mode=lb.UNKNOWN_MODE), key)[0]
+    assert row.status == bs.ATTENTION
+    assert lb.totals([row]) == lb.totals([])
+
+
+def test_analyzer_setting(tmp_path: Path) -> None:
+    db = tmp_path / "openalgo.db"
+    assert lb.read_openalgo_mode(db) == lb.UNKNOWN_MODE and not db.exists()
+    con = sqlite3.connect(db)
+    con.execute("CREATE TABLE settings (id INTEGER PRIMARY KEY, analyze_mode BOOLEAN)")
+    for flag, expected in ((1, bs.SANDBOX), (0, bs.LIVE), (None, lb.UNKNOWN_MODE)):
+        with con:
+            con.execute("DELETE FROM settings")
+            con.execute("INSERT INTO settings VALUES (1, ?)", (flag,))
+        assert lb.read_openalgo_mode(db) == expected
+    con.close()
+
+
+def test_broken_file_shows_as_attention_without_hiding_others(tmp_path: Path) -> None:
+    cs, _ = _dirs(tmp_path)
+    (cs / f"{EMA}_status.json").write_text("{not json")
+    rows = _rows(tmp_path)
+    assert _one(rows, EMA)[0].status == bs.ATTENTION
+    assert len(rows) == len(lb.ROSTER)

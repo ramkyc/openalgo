@@ -9,15 +9,23 @@ import asyncio
 import logging
 import os
 import sys
-from datetime import datetime, time as dt_time, timedelta
+from datetime import datetime, timedelta
+from datetime import time as dt_time
 from pathlib import Path
 
 PROJECT_ROOT = Path(__file__).parent.parent.parent
 sys.path.insert(0, str(PROJECT_ROOT))
 
-from live_trading.banknifty_iron_fly_monthly_bot.scanner        import scan
-from live_trading.banknifty_iron_fly_monthly_bot.paper_trader   import PaperTrader, load_state, save_state
-from live_trading.shared.telegram_notifier                    import send_async
+from live_trading.banknifty_iron_fly_monthly_bot import board_status
+from live_trading.banknifty_iron_fly_monthly_bot.paper_trader import LOG_DIR as PT_LOG_DIR
+from live_trading.banknifty_iron_fly_monthly_bot.paper_trader import (
+    PaperTrader,
+    load_state,
+    save_state,
+)
+from live_trading.banknifty_iron_fly_monthly_bot.scanner import scan
+from live_trading.shared import bot_status
+from live_trading.shared.telegram_notifier import send_async
 
 logging.basicConfig(
     level=logging.INFO,
@@ -33,6 +41,14 @@ POLL_SECS  = 30
 ENTRY_HOUR, ENTRY_MIN = 10, 0
 
 
+async def _publish_status(trader: PaperTrader) -> None:
+    """Keep the Live Board current while the main loop sleeps for up to an hour."""
+    status = bot_status.Publisher("banknifty_iron_fly_monthly_bot", PT_LOG_DIR)
+    while True:
+        status.publish(lambda: board_status.books(trader))
+        await asyncio.sleep(10)
+
+
 async def main() -> None:
     trader = PaperTrader()
 
@@ -45,6 +61,8 @@ async def main() -> None:
     else:
         logger.info("No open position — awaiting next entry day.")
         trader.state = None
+
+    publisher = asyncio.create_task(_publish_status(trader))  # noqa: F841 - held so it is not collected
 
     while True:
         now = datetime.now()

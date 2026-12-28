@@ -397,6 +397,9 @@ class PaperTrader:
     def __init__(self):
         self.state: dict | None = None
         self._last_greeks_ts = 0.0
+        # Read by board_status only.
+        self.last_prices: dict[str, float] = {}
+        self.closed_today: tuple[date, float | None] | None = None
 
     # ── delta bookkeeping (display only) ─────────────────────────────────────
 
@@ -633,6 +636,7 @@ class PaperTrader:
         if any(p <= 0 for p in prices.values()):
             logger.warning("  Quote failure (LTP=0) on a leg — skipping PT/adjustment this poll.")
             return None, False
+        self.last_prices = {legs[tag]["symbol"]: price for tag, price in prices.items()}
 
         qty = self.state["qty"]
         # Open-leg MTM + any realized P&L from prior adjustments
@@ -866,6 +870,7 @@ class PaperTrader:
         })
         save_state(self.state)
         self.state = None
+        self.closed_today = (now.date(), net_total)
 
         from live_trading.shared.telegram_notifier import send_async
         emoji = "🎯" if reason == "profit_target" else "⏰"

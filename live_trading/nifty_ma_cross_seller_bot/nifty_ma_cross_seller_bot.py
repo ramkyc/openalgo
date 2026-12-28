@@ -53,6 +53,7 @@ Trade mode (Analyze / Live) is set in the OpenAlgo app UI — not in this bot.
 from __future__ import annotations
 
 import asyncio
+import time
 import json
 import logging
 import os
@@ -74,6 +75,9 @@ load_dotenv(ROOT / ".env")
 from live_trading.api_utils                 import get_expiry_dates, get_option_symbol, get_history
 from live_trading.shared import ta_compat   as ta
 from live_trading.shared.atm_resolver       import get_option_ltp
+from live_trading.shared import bot_status
+from live_trading.shared.transaction_costs import compute_round_trip_cost
+from live_trading.nifty_ma_cross_seller_bot import board_status
 from live_trading.shared.telegram_notifier  import send_async
 from live_trading.shared.trade_logger       import log_trade_to_db
 from live_trading.shared.order_fill         import fetch_fill_price
@@ -363,6 +367,12 @@ class NiftyMaCrossSellerBot:
             market_close=SESSION_END,
             bot_logger=logger,
         )
+
+        self.status = bot_status.Publisher("nifty_ma_cross_seller_bot", LOGS_DIR)
+        self.board_ltp = 0.0      # Read by board_status only.
+        self._board_ltp_at = 0.0
+        self.pnl_today = 0.0
+        self.trades_today = 0
 
         self._restore_state()
 
@@ -1008,6 +1018,10 @@ class NiftyMaCrossSellerBot:
         )
 
         self.active_trade = None
+        if exit_fill:
+            self.pnl_today += pnl - compute_round_trip_cost(trade["entry_prem"], exit_fill, qty)
+        self.trades_today += 1
+        self.board_ltp = 0.0
         self._save_state()
 
     # ══════════════════════════════════════════════════════════════════════════
@@ -1340,6 +1354,25 @@ class NiftyMaCrossSellerBot:
     #  MAIN LOOP
     # ══════════════════════════════════════════════════════════════════════════
 
+    async def _refresh_board_ltp(self) -> None:
+        """Quote the held option every 30 s for the Live Board; the strategy polls only on 3-min bars."""
+        if not self.active_trade or time.monotonic() - self._board_ltp_at < 30:
+            return
+        self._board_ltp_at = time.monotonic()
+        try:
+            ltp = await asyncio.to_thread(get_option_ltp, self.active_trade["symbol"], OPT_EXCHANGE, API_KEY)
+        except Exception:
+            logger.exception("Live Board quote failed")
+            return
+        self.board_ltp = float(ltp or 0.0)
+
+    async def _publish_status_loop(self) -> None:
+        while True:
+            if MARKET_OPEN <= datetime.now().time() <= SESSION_END:
+                await self._refresh_board_ltp()
+            self.status.publish(lambda: board_status.books(self))
+            await asyncio.sleep(10)
+
     async def run(self) -> None:
         logger.info(f"🚀 {STRATEGY_NAME} starting")
         logger.info(f"   SMA({SMA_FAST}/{SMA_SLOW}) on {TF_MINUTES}m bars | "
@@ -1347,6 +1380,7 @@ class NiftyMaCrossSellerBot:
         logger.info("   OpenAlgo mode (paper/live) is set in the OpenAlgo UI — not here")
 
         asyncio.create_task(self._watchdog.watch_loop())
+        publisher = asyncio.create_task(self._publish_status_loop())  # noqa: F841 - held so it is not collected
 
         reconnect_delay = 5
 

@@ -15719,7 +15719,7 @@ def main():
         if val:
             st.session_state["nav_view"] = val
 
-    _GRP_OV  = ["🏠 Dashboard Overview", "🏭 Bot Fleet Status"]
+    _GRP_OV  = ["🚦 Live Board", "🏠 Dashboard Overview", "🏭 Bot Fleet Status"]
     _GRP_OPT = [
         "🤖 Nifty BB Call Sell", "🤖 Nifty BB OB", "🤖 Nifty Trend Seller", "🤖 SENSEX Trend Seller",
         "🤖 HTF PO3 Bot", "🤖 BNF BB Opening Candle",
@@ -15919,7 +15919,7 @@ def main():
     # ── Global Data Fetching ────────────────────────────────────────────────
     # Fetch positionbook once and share it across LTP resolution + overview page
     sym_exchange = _collect_all_open_symbols()
-    if view in ("🏠 Dashboard Overview", "🏭 Bot Fleet Status"):
+    if view in ("🚦 Live Board", "🏠 Dashboard Overview", "🏭 Bot Fleet Status"):
         # Dashboard Overview / Fleet Status only uses the self-refreshing fragment below, which
         # fetches its own fresh positionbook/ltps internally — skip the duplicate
         # fetch here since nothing in this view's branch uses these values.
@@ -15939,7 +15939,11 @@ def main():
     render_page_switch(view)          # Paper / Live box on the pages of bots that can place orders
 
     # ── View Routing ────────────────────────────────────────────────────────
-    if view == "🏠 Dashboard Overview":
+    if view == "🚦 Live Board":
+        from live_trading import live_board
+        live_board.render(SPIKE_FADE_LOGS, BOT_LOG_DIR)
+
+    elif view == "🏠 Dashboard Overview":
         pass  # portfolio snapshot fragment above is the whole page
 
     elif view == "🏭 Bot Fleet Status":

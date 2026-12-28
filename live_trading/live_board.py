@@ -1,0 +1,620 @@
+"""🚦 Live Board: one status view for every running bot.
+
+Each bot publishes `<bot>_status.json` (shared/bot_status.py); this page only draws it. A bot that has
+not published today gets a "basic" card built read-only from its journal or state file.
+Read-only: nothing here places orders or changes a bot.
+"""
+
+from __future__ import annotations
+
+import importlib.util
+import json
+import sqlite3
+import sys
+from collections.abc import Iterable
+from dataclasses import dataclass, field
+from datetime import datetime
+from datetime import time as dtime
+from pathlib import Path
+
+import streamlit as st
+
+from live_trading import csf_snapshot
+from live_trading.shared import bot_status as bs
+
+NOT_STARTED = "NOT_STARTED"
+UNKNOWN_MODE = "UNKNOWN"
+STALE_SECS = 60
+BADGES = {  # in display order
+    bs.ATTENTION: ("🔴", "Attention"),
+    bs.IN_TRADE: ("🟢", "In trade"),
+    bs.WAITING: ("🟡", "Waiting"),
+    bs.MISSED: ("⚠️", "Missed"),
+    bs.DONE: ("⚪", "Done"),
+    bs.NOT_TODAY: ("⛔", "Not today"),
+    NOT_STARTED: ("⚫", "Not running"),
+}
+ORDER = list(BADGES)
+
+
+@dataclass(frozen=True)
+class Bot:
+    key: str  # registry name and status-file stem
+    name: str
+    openalgo: bool = False
+    csf: tuple = ()  # labels in csf_snapshot used for the basic card
+    intraday: bool = True
+    state: str = ""  # OpenAlgo state file stem
+
+
+ROSTER = [
+    Bot("expiry_straddle_sell_paper", "Expiry Straddle", csf=("Expiry Straddle Sell",)),
+    Bot(
+        "nifty_straddle_wing_paper",
+        "Straddle + Wing",
+        csf=("Straddle + Wing (weekly)",),
+        intraday=False,
+    ),
+    Bot(
+        "nifty_open_strangle300_paper",
+        "Open Strangle ±300",
+        csf=("Open Strangle ±300 · rs20 stop", "Open Strangle ±300 · 75% stop"),
+    ),
+    Bot(
+        "nifty_iron_fly_positional_tp",
+        "Iron Fly Positional TP",
+        csf=("Iron Fly Positional TP",),
+        intraday=False,
+    ),
+    Bot(
+        "nifty_btst_option_buying",
+        "NIFTY BTST Buying",
+        csf=("NIFTY BTST Option Buying",),
+        intraday=False,
+    ),
+    Bot(
+        "banknifty_btst_breakout",
+        "BANKNIFTY BTST Breakout",
+        csf=("BANKNIFTY BTST Breakout",),
+        intraday=False,
+    ),
+    Bot("ema_cross_sell_paper", "EMA Cross Sell", csf=("EMA Cross Sell",)),
+    Bot("time_value_sell_paper", "Time-Value Seller", csf=("Time-Value Seller",)),
+    Bot("open_estimate_paper", "Open Estimate (measurement)"),
+    Bot("nifty_range_lock", "Range Lock", csf=("NIFTY Range Lock",)),
+    Bot("nifty_macd_map_bot", "NIFTY MACD Map", openalgo=True, state="nifty_macd_map"),
+    Bot(
+        "banknifty_iron_fly_monthly_bot",
+        "BNF Iron Fly Monthly",
+        openalgo=True,
+        intraday=False,
+        state="banknifty_iron_fly_monthly",
+    ),
+    Bot(
+        "banknifty_trend_pullback_positional_bot",
+        "BNF Trend Pullback",
+        openalgo=True,
+        intraday=False,
+        state="banknifty_trend_pullback_positional",
+    ),
+    Bot("bb_mean_reversion_bot", "BB Mean Reversion", openalgo=True, state="bb_mean_reversion"),
+    Bot(
+        "nifty_ma_cross_seller_bot",
+        "NIFTY MA Cross Seller",
+        openalgo=True,
+        intraday=False,
+        state="nifty_ma_cross_seller",
+    ),
+    Bot("nifty_gex_ict_v2_bot", "NIFTY GEX ICT V2", openalgo=True, state="nifty_gex_ict_v2_bot"),
+]
+
+SCREENERS = [
+    ("VP swing screener", "vp_swing_screener_daily_state.json"),
+    ("NIFTY50 momentum", "nifty50_screener_state.json"),
+    ("Microcap momentum", "nifty_microcap_screener_state.json"),
+]
+
+
+@dataclass
+class Row:
+    """One line on the board: one bot, one book."""
+
+    name: str
+    key: str
+    status: str
+    headline: str
+    mode: str = bs.PAPER
+    account: str = "no broker account"
+    account_id: str = ""
+    lots: float | None = None
+    mtm: float | None = None
+    realised: float | None = None
+    positions: list = field(default_factory=list)
+    checklist: list = field(default_factory=list)
+    next_event: str = ""
+    note: str = ""
+    basic: bool = False
+
+
+# ── pure logic ───────────────────────────────────────────────────────────────
+
+
+def market_open(now: datetime) -> bool:
+    return now.weekday() < 5 and dtime(9, 15) <= now.time() <= dtime(15, 30)
+
+
+def _read(path: Path) -> dict | None:
+    """None = no file. A file that cannot be read raises, so the board can say so."""
+    return json.loads(path.read_text()) if path.exists() else None
+
+
+def _sum(values: Iterable[float | None]) -> float | None:
+    got = [v for v in values if v is not None]
+    return round(sum(got), 2) if got else None
+
+
+def rows_from_status(
+    bot: Bot, doc: dict, now: datetime, *, openalgo_mode: str, switch: str = ""
+) -> list[Row]:
+    """Board lines for a published status. `openalgo_mode` overrides what an OpenAlgo bot says about itself."""
+    stamp = datetime.fromisoformat(doc["updated_at"])
+    today = stamp.date() == now.date()
+    stale = (
+        today
+        and not doc.get("final")
+        and market_open(now)
+        and (now - stamp).total_seconds() > STALE_SECS
+    )
+    out = []
+    for b in doc.get("books") or []:
+        positions = b.get("positions") or []
+        mtms = [p.get("mtm_rs") for p in positions]
+        mode = b.get("mode") or bs.PAPER
+        row = Row(
+            bot.name + (f" · {doc['variant']}" if doc.get("variant") else ""),
+            bot.key,
+            b["status"],
+            b.get("headline", ""),
+            mode=mode,
+            account=b.get("account_label") or "no broker account",
+            account_id=b.get("account_id", ""),
+            lots=b.get("lots"),
+            mtm=None if None in mtms else _sum(mtms),
+            realised=b.get("realised_today_rs") if today else None,
+            positions=positions,
+            checklist=b.get("checklist") or [],
+            next_event=" ".join(
+                x
+                for x in (
+                    (b.get("next_event") or {}).get("at", ""),
+                    (b.get("next_event") or {}).get("label", ""),
+                )
+                if x
+            ),
+        )
+        if bot.openalgo:
+            row.mode = openalgo_mode
+            row.account = {
+                bs.SANDBOX: "OpenAlgo analyzer",
+                bs.LIVE: "OpenAlgo broker login (CS)",
+            }.get(openalgo_mode, "OpenAlgo mode unreadable")
+            row.account_id = "openalgo-cs" if openalgo_mode == bs.LIVE else ""
+        if not today:
+            if positions:
+                row.note = f"as of {stamp:%d %b %H:%M}"
+            else:
+                row.status, row.headline = (
+                    NOT_STARTED,
+                    f"not started today (last seen {stamp:%d %b %H:%M})",
+                )
+                row.checklist, row.next_event = [], ""
+        elif stale:
+            row.status, row.headline = (
+                bs.ATTENTION,
+                f"no update since {stamp:%H:%M:%S} — {row.headline}",
+            )
+        elif positions and None in mtms and market_open(now):
+            row.status, row.headline = (
+                bs.ATTENTION,
+                f"no price for an open position — {row.headline}",
+            )
+        if row.mode == UNKNOWN_MODE:
+            row.status, row.headline = bs.ATTENTION, f"mode unknown — {row.headline}"
+        if (
+            switch
+            and row.mode in (bs.PAPER, bs.LIVE)
+            and switch != "both"
+            and switch != row.mode.lower()
+            and positions
+        ):
+            row.note = (
+                row.note + " · " if row.note else ""
+            ) + f"switch: {switch.upper()} from next start"
+        out.append(row)
+    return out
+
+
+def _basic_csf(bot: Bot, open_rows: list, closed_rows: list, now: datetime) -> list[Row]:
+    rows = []
+    for mode in (bs.PAPER, bs.LIVE):
+        opened = [r for r in open_rows if r["Bot"] in bot.csf and r["Mode"] == mode]
+        closed = [r for r in closed_rows if r["Bot"] in bot.csf and r["Mode"] == mode]
+        if not opened and not closed:
+            continue
+        row = Row(
+            bot.name,
+            bot.key,
+            bs.IN_TRADE if opened else bs.DONE,
+            "",
+            mode=mode,
+            basic=True,
+            account="account not published" if mode == bs.LIVE else "no broker account",
+            realised=_sum(r["Net ₹"] for r in closed),
+        )
+        if opened:
+            row.headline = f"{len(opened)} open: " + ", ".join(r["Symbol"] for r in opened[:4])
+            row.positions = [
+                {
+                    "label": r["Symbol"],
+                    "legs": [bs.leg(r["Symbol"], r["Side"], r["Qty"], r["Entry ₹"], None)],
+                    "mtm_rs": None,
+                    "sl": None,
+                    "tp": None,
+                    "exit_at": "",
+                }
+                for r in opened
+            ]
+            if bot.intraday and not market_open(now) and now.time() > dtime(15, 30):
+                row.status, row.headline = (
+                    bs.ATTENTION,
+                    "journal still shows it open after close — " + row.headline,
+                )
+        else:
+            row.headline = f"{len(closed)} trade(s) closed today"
+        rows.append(row)
+    return rows
+
+
+def _basic_openalgo(bot: Bot, state: dict, now: datetime, mode: str) -> Row:
+    stamp_text = str(state.get("last_update") or state.get("updated_at") or "")
+    stamp = datetime.fromisoformat(stamp_text) if stamp_text else None
+    today = stamp is not None and stamp.date() == now.date()
+    held = [
+        x
+        for x in (
+            state.get("active_trade"),
+            state.get("position"),
+            state.get("active_pe"),
+            state.get("active_ce"),
+        )
+        if x
+    ]
+    if state.get("legs") and not state.get("closed"):
+        held.append(state["legs"])
+    if held and (today or not bot.intraday):
+        status, headline = (
+            bs.IN_TRADE,
+            f"position open (state as of {stamp:%d %b %H:%M})" if stamp else "position open",
+        )
+        if bot.intraday and now.time() > dtime(15, 30):
+            status, headline = bs.ATTENTION, f"state still shows a position open at {stamp:%H:%M}"
+    elif today:
+        status = bs.WAITING if market_open(now) else bs.DONE
+        headline = (
+            "running — detail not published yet"
+            if market_open(now)
+            else "no position; finished for today"
+        )
+    else:
+        status = NOT_STARTED
+        headline = (
+            f"not started today (last seen {stamp:%d %b %H:%M})" if stamp else "no state file yet"
+        )
+    row = Row(
+        bot.name,
+        bot.key,
+        status,
+        headline,
+        mode=mode,
+        basic=True,
+        account={bs.SANDBOX: "OpenAlgo analyzer", bs.LIVE: "OpenAlgo broker login (CS)"}.get(
+            mode, "mode unreadable"
+        ),
+        account_id="openalgo-cs" if mode == bs.LIVE else "",
+    )
+    if mode == UNKNOWN_MODE:
+        row.status, row.headline = bs.ATTENTION, f"mode unknown — {headline}"
+    return row
+
+
+def build_rows(
+    csf_logs: Path,
+    oa_logs: Path,
+    now: datetime,
+    openalgo_mode: str,
+    switches: dict[str, str] | None = None,
+) -> tuple[list[Row], list[str]]:
+    open_rows, closed_rows, warnings = csf_snapshot.collect(csf_logs, now.date().isoformat())
+    out: list[Row] = []
+    for bot in ROSTER:
+        folder = oa_logs if bot.openalgo else csf_logs
+        try:
+            docs = []
+            # one bot may publish several variants: <bot>_status.json and <bot>_<variant>_status.json
+            for path in sorted(folder.glob(f"{bot.key}*_status.json")):
+                docs.append(_read(path))
+            fresh = [d for d in docs if d]
+            rows = [
+                r
+                for d in fresh
+                for r in rows_from_status(
+                    bot,
+                    d,
+                    now,
+                    openalgo_mode=openalgo_mode,
+                    switch=(switches or {}).get(bot.key, ""),
+                )
+            ]
+            published_today = any(d.get("date") == now.date().isoformat() for d in fresh)
+            if not published_today:
+                if bot.openalgo:
+                    state = _read(folder / f"{bot.state}_state.json")
+                    basic = (
+                        [_basic_openalgo(bot, state, now, openalgo_mode)]
+                        if state is not None
+                        else []
+                    )
+                else:
+                    basic = _basic_csf(bot, open_rows, closed_rows, now)
+                # an earlier published status keeps the levels of a carried position; the journal fills the rest
+                rows = [r for r in rows if r.positions] or basic or rows
+            if not rows:
+                rows = [
+                    _basic_openalgo(bot, {}, now, openalgo_mode)
+                    if bot.openalgo
+                    else Row(bot.name, bot.key, NOT_STARTED, "no status yet today", basic=True)
+                ]
+        except Exception as e:  # noqa: BLE001 — one bad file must not hide the other bots
+            rows = [
+                Row(bot.name, bot.key, bs.ATTENTION, f"status unreadable ({type(e).__name__}: {e})")
+            ]
+        out += rows
+    out.sort(
+        key=lambda r: (ORDER.index(r.status) if r.status in ORDER else 0, r.mode != bs.LIVE, r.name)
+    )
+    return out, warnings
+
+
+def totals(rows: list[Row]) -> dict[str, dict]:
+    """Money is never mixed: LIVE is one bucket, PAPER and SANDBOX the other. Unknown mode is in neither."""
+    out = {}
+    for bucket, modes in (("Live", (bs.LIVE,)), ("Paper", (bs.PAPER, bs.SANDBOX))):
+        mine = [r for r in rows if r.mode in modes]
+        out[bucket] = {
+            "mtm": _sum(r.mtm for r in mine),
+            "realised": _sum(r.realised for r in mine),
+            "unpriced": sum(1 for r in mine if r.positions and r.mtm is None),
+            **{
+                s: sum(1 for r in mine if r.status == s)
+                for s in (bs.IN_TRADE, bs.WAITING, bs.ATTENTION)
+            },
+        }
+    return out
+
+
+def by_account(rows: list[Row]) -> list[dict]:
+    accounts: dict[str, list[Row]] = {}
+    for r in rows:
+        if r.mode == bs.LIVE:
+            accounts.setdefault(r.account, []).append(r)
+    return [
+        {
+            "Account": name,
+            "Bots": ", ".join(sorted({r.name for r in mine})),
+            "Open lots": _sum(r.lots for r in mine if r.positions),
+            "Open MTM ₹": _sum(r.mtm for r in mine),
+            "Realised today ₹": _sum(r.realised for r in mine),
+        }
+        for name, mine in accounts.items()
+    ]
+
+
+# ── rendering ────────────────────────────────────────────────────────────────
+
+
+def rupees(value: float | None) -> str:
+    if value is None:
+        return "—"
+    return f"{'−' if value < 0 else '+' if value > 0 else ''}₹{abs(value):,.0f}"
+
+
+def mode_tag(row: Row) -> str:
+    icon = {bs.LIVE: "🔴 LIVE", bs.PAPER: "📝 PAPER", bs.SANDBOX: "🧪 SANDBOX"}.get(
+        row.mode, "❓ MODE UNKNOWN"
+    )
+    lots = f" · {row.lots:g} lot{'s' if row.lots != 1 else ''}" if row.lots else ""
+    return f"{icon} · {row.account}{lots}"
+
+
+def title(row: Row) -> str:
+    icon = BADGES[row.status][0]
+    money = (
+        f" · MTM {rupees(row.mtm)}"
+        if row.positions
+        else (f" · day {rupees(row.realised)}" if row.realised is not None else "")
+    )
+    text = f"{icon} **{row.name}** · {mode_tag(row)} — {row.headline}{money}"
+    if row.basic and row.status != NOT_STARTED:
+        text += " · _basic_"
+    return text.replace("$", "\\$")
+
+
+def _draw(row: Row) -> None:
+    with st.expander(title(row)):
+        if row.note:
+            st.caption(row.note)
+        for p in row.positions:
+            parts = [
+                f"**{p.get('label', '')}**" + (" (carried)" if p.get("carried") else ""),
+                f"MTM {rupees(p.get('mtm_rs'))} (gross, since entry)",
+            ]
+            for key, label in (("sl", "SL"), ("tp", "TP")):
+                lv = p.get(key)
+                if lv:
+                    nums = "" if lv.get("level") is None else f" at {lv['level']:,.2f}"
+                    nums += "" if lv.get("now") is None else f", now {lv['now']:,.2f}"
+                    parts.append(f"{label}: {lv['text']}{nums}")
+                elif not row.basic:
+                    parts.append(f"{label}: none")
+            if p.get("exit_at"):
+                parts.append(f"exit by {p['exit_at']}")
+            st.markdown(" · ".join(parts))
+            if p.get("legs"):
+                st.dataframe(
+                    [
+                        {
+                            "Symbol": x["symbol"],
+                            "Side": x["side"],
+                            "Qty": x["qty"],
+                            "Entry ₹": x["entry"],
+                            "Now ₹": x["ltp"],
+                        }
+                        for x in p["legs"]
+                    ],
+                    hide_index=True,
+                    width="stretch",
+                )
+        for c in row.checklist:
+            mark = "⬜" if c.get("ok") is None else "✅" if c["ok"] else "❌"
+            detail = " · ".join(
+                x
+                for x in (
+                    f"now {c['now']}" if c.get("now") else "",
+                    f"needs {c['need']}" if c.get("need") else "",
+                )
+                if x
+            )
+            st.markdown(f"{mark} {c['label']}" + (f" — {detail}" if detail else ""))
+        if row.next_event:
+            st.caption(f"Next: {row.next_event}")
+        if row.realised is not None:
+            st.caption(f"Realised today (net): {rupees(row.realised)}")
+        if row.basic:
+            st.caption(
+                "Basic card: built from the bot's journal or state file. This bot has not published a "
+                "live status today, so there is no live price, stop or target here."
+            )
+
+
+def read_openalgo_mode(db: Path) -> str:
+    """Whether OpenAlgo sends bot orders to the sandbox or to the broker. Anything doubtful is UNKNOWN.
+
+    Read from OpenAlgo's settings table rather than /api/v1/analyzer, which logs a row per call.
+    """
+    try:
+        con = sqlite3.connect(f"file:{db}?mode=ro", uri=True, timeout=1)
+        try:
+            row = con.execute("SELECT analyze_mode FROM settings ORDER BY id LIMIT 1").fetchone()
+        finally:
+            con.close()
+    except sqlite3.Error:
+        return UNKNOWN_MODE
+    if not row or row[0] not in (0, 1):
+        return UNKNOWN_MODE
+    return bs.SANDBOX if row[0] == 1 else bs.LIVE
+
+
+def read_switches(trade_mode_py: Path) -> dict[str, str]:
+    """What the Paper/Live switch is set to now, per switchable bot."""
+    if not trade_mode_py.exists():
+        return {}
+    name = "cs_trade_mode"
+    module = sys.modules.get(name)
+    if module is None:
+        spec = importlib.util.spec_from_file_location(name, trade_mode_py)
+        if spec is None or spec.loader is None:
+            return {}
+        module = importlib.util.module_from_spec(spec)
+        sys.modules[name] = module
+        spec.loader.exec_module(module)
+    out = {}
+    for bot in module.REGISTRY:
+        chosen = module.read(bot)
+        if chosen:
+            out[bot] = chosen.mode
+    return out
+
+
+def _signals(oa_logs: Path) -> None:
+    st.markdown("#### Signals (screeners — no orders)")
+    for name, filename in SCREENERS:
+        try:
+            state = _read(oa_logs / filename)
+        except Exception as e:  # noqa: BLE001
+            st.warning(f"{name}: state unreadable ({e})")
+            continue
+        if state is None:
+            st.markdown(f"**{name}** · no scan yet")
+            continue
+        found = state.get("candidates") or []
+        held = state.get("open_positions") or []
+        scan = str(state.get("last_scan", ""))[:16].replace("T", " ")
+        with st.expander(
+            f"**{name}** · {len(found)} candidate(s) · {len(held)} tracked holding(s) · scanned {scan}"
+        ):
+            if found:
+                st.caption("Candidates")
+                st.dataframe(found, hide_index=True, width="stretch")
+            if held:
+                st.caption("Tracked holdings")
+                st.dataframe(held, hide_index=True, width="stretch")
+
+
+def render(csf_logs: Path, oa_logs: Path) -> None:
+    st.subheader("🚦 Live Board")
+
+    @st.fragment(run_every=10)
+    def board() -> None:
+        now = datetime.now()
+        try:
+            switches = read_switches(csf_logs.parent / "shared" / "trade_mode.py")
+        except Exception as e:  # noqa: BLE001
+            switches = {}
+            st.warning(f"Paper/Live switch could not be read: {e}")
+        rows, warnings = build_rows(
+            csf_logs,
+            oa_logs,
+            now,
+            read_openalgo_mode(oa_logs.parents[1] / "db" / "openalgo.db"),
+            switches,
+        )
+        sums = totals(rows)
+        # A table, not metric tiles: tiles cut rupee figures off in a narrow window.
+        lines = [
+            "| Book | Open MTM (gross) | Realised today (net) | In trade | Waiting | Attention |",
+            "|---|--:|--:|--:|--:|--:|",
+        ]
+        lines += [
+            f"| **{bucket}** | {rupees(t['mtm'])} | {rupees(t['realised'])} "
+            f"| {t[bs.IN_TRADE]} | {t[bs.WAITING]} | {t[bs.ATTENTION]} |"
+            for bucket, t in sums.items()
+        ]
+        st.markdown("\n".join(lines))
+        for bucket, t in sums.items():
+            if t["unpriced"]:
+                st.caption(
+                    f"{bucket}: open MTM leaves out {t['unpriced']} position line(s) with no live price."
+                )
+        accounts = by_account(rows)
+        if accounts:
+            st.markdown("#### By account (live)")
+            st.dataframe(accounts, hide_index=True, width="stretch")
+        st.markdown("#### Bots")
+        for row in rows:
+            _draw(row)
+        for w in warnings:
+            st.caption(f"⚠️ {w}")
+        _signals(oa_logs)
+        st.caption(f"Updated {now:%H:%M:%S} · refreshes every 10 s")
+
+    board()

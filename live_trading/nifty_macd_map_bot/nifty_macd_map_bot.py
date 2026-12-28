@@ -77,6 +77,8 @@ from live_trading.shared.trade_logger     import log_trade_to_db
 from live_trading.shared.order_fill       import fetch_fill_price
 from live_trading.shared.decision_logger  import DecisionLogger
 from live_trading.shared.tick_watchdog    import TickWatchdog
+from live_trading.shared import bot_status
+from live_trading.nifty_macd_map_bot import board_status
 
 # ── Logging ───────────────────────────────────────────────────────────────────
 LOGS_DIR = Path(__file__).parent.parent / "logs"
@@ -312,6 +314,10 @@ class NiftyMacdMapBot:
         )
 
         # Restore position state from previous run (survives bot restart)
+        self.status = bot_status.Publisher("nifty_macd_map_bot", LOGS_DIR)
+        self.board_ltp: dict[str, float] = {}   # Read by board_status only.
+        self.pnl_today = 0.0
+        self.trades_today = 0
         self._restore_state()
 
     # ══════════════════════════════════════════════════════════════════════════
@@ -737,6 +743,8 @@ class NiftyMacdMapBot:
             brokerage_per_order=20,
         )
         pnl_net = pnl_gross - cost
+        self.pnl_today += pnl_net
+        self.trades_today += 1
 
         # Clear state unconditionally.
         self.active_trades[opt_type] = None
@@ -893,6 +901,7 @@ class NiftyMacdMapBot:
                     except Exception as e:
                         logger.warning(f"  [{opt_type}] SL-M reconciliation check failed: {e}")
             self._write_state()
+            self.status.publish(lambda: board_status.books(self))
             await asyncio.sleep(3)  # state written on loop every 3s
 
     # ══════════════════════════════════════════════════════════════════════════
@@ -1122,6 +1131,7 @@ class NiftyMacdMapBot:
         else:
             # ── Option tick: SL check ─────────────────────────────────────────
             if ltp > 0:
+                self.board_ltp[symbol] = ltp
                 await self._check_sl(symbol, ltp)
 
     # ══════════════════════════════════════════════════════════════════════════
