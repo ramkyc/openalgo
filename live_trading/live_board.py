@@ -308,7 +308,9 @@ def _basic_openalgo(bot: Bot, state: dict, now: datetime, mode: str) -> Row:
     else:
         status = NOT_STARTED
         headline = (
-            f"not started today (last seen {stamp:%d %b %H:%M})" if stamp else "no state file yet"
+            f"not started today (last seen {stamp:%d %b %H:%M})"
+            if stamp
+            else "no record from this bot yet"
         )
     row = Row(
         bot.name,
@@ -324,6 +326,62 @@ def _basic_openalgo(bot: Bot, state: dict, now: datetime, mode: str) -> Row:
     )
     if mode == UNKNOWN_MODE:
         row.status, row.headline = bs.ATTENTION, f"mode unknown — {headline}"
+    return row
+
+
+def _basic_state(bot: Bot, state: dict | None, now: datetime) -> Row:
+    """A cs_fyers bot with no journal row today: its state file says why."""
+    row = Row(bot.name, bot.key, NOT_STARTED, "no record from this bot yet", basic=True)
+    if not state:
+        return row
+    text = str(state.get("heartbeat_at") or state.get("heartbeat") or "")
+    stamp = datetime.fromisoformat(text) if text else None
+    today = stamp is not None and stamp.date() == now.date()
+    week = state.get("week") or {}
+    if week.get("status") == "OPEN" and week.get("ce_sym"):  # carried overnight: state, not journal
+        legs = [
+            bs.leg(week[sym], "SELL", week["qty"], entry, None)
+            for sym, entry in zip(("ce_sym", "pe_sym"), week["entry_fill"], strict=True)
+        ]
+        wing = week.get("wing") or {}
+        if wing.get("status") == "FILLED":
+            legs.append(bs.leg(wing["sym"], "BUY", week["qty"], wing["fill"], None))
+        row.status = bs.IN_TRADE
+        row.headline = f"carried position, exit {week['expiry']} 15:15"
+        row.positions = [
+            {
+                "label": "Week straddle",
+                "legs": legs,
+                "mtm_rs": None,
+                "sl": None,
+                "tp": None,
+                "exit_at": f"{week['expiry']} 15:15",
+            }
+        ]
+        row.note = f"as of {stamp:%d %b %H:%M}" if stamp else ""
+        if week["expiry"] < now.date().isoformat():
+            row.status, row.headline = bs.ATTENTION, f"still open after expiry {week['expiry']}"
+        return row
+    if not today:
+        if stamp:
+            row.headline = f"not started today (last seen {stamp:%d %b %H:%M})"
+        return row
+    reasons = [str(x.get("reason", "")) for x in (state.get("slots") or {}).values()]
+    skipped = week.get("skipped") or state.get("skipped")
+    if reasons and all("not an expiry day" in r for r in reasons):
+        row.status, row.headline = bs.NOT_TODAY, "not an expiry day"
+    elif skipped == "ENTRY_WINDOW_MISSED":
+        row.status, row.headline = bs.MISSED, "entry window missed: no trade this week"
+    elif state.get("orders"):  # Open Estimate: limit orders, not trades
+        n = state["orders"]
+        row.status = bs.WAITING if market_open(now) else bs.DONE
+        row.headline = f"limit orders: {n.get('FILLED', 0)} filled, {n.get('NOFILL', 0)} not filled"
+    elif skipped:
+        row.status, row.headline = bs.NOT_TODAY, f"skipped: {skipped}"
+    elif market_open(now):
+        row.status, row.headline = bs.WAITING, "running, detail not published yet"
+    else:
+        row.status, row.headline = bs.DONE, "finished for today, no trade in its journal"
     return row
 
 
@@ -365,7 +423,11 @@ def build_rows(
                         else []
                     )
                 else:
-                    basic = _basic_csf(bot, open_rows, closed_rows, now)
+                    basic = _basic_csf(bot, open_rows, closed_rows, now) or (
+                        []
+                        if rows
+                        else [_basic_state(bot, _read(folder / f"{bot.key}_state.json"), now)]
+                    )
                 # an earlier published status keeps the levels of a carried position; the journal fills the rest
                 rows = [r for r in rows if r.positions] or basic or rows
             if not rows:

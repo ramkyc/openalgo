@@ -193,3 +193,37 @@ def test_broken_file_shows_as_attention_without_hiding_others(tmp_path: Path) ->
     rows = _rows(tmp_path)
     assert _one(rows, EMA)[0].status == bs.ATTENTION
     assert len(rows) == len(lb.ROSTER)
+
+
+def test_basic_line_reads_the_state_file_when_the_journal_is_empty(tmp_path: Path) -> None:
+    cs, _ = _dirs(tmp_path)
+    beat = EVENING.isoformat()
+    week = {
+        "status": "OPEN",
+        "expiry": "2026-12-29",
+        "qty": 650,
+        "ce_sym": "CE",
+        "pe_sym": "PE",
+        "entry_fill": [138.57, 157.35],
+        "wing": {"status": "NONE"},
+    }
+    states = {
+        "nifty_straddle_wing_paper": {"heartbeat_at": beat, "week": week},
+        "expiry_straddle_sell_paper": {
+            "heartbeat_at": beat,
+            "slots": {"0916": {"reason": "not an expiry day (nearest expiry 2027-01-05)"}},
+        },
+        "nifty_iron_fly_positional_tp": {
+            "heartbeat": beat,
+            "week": {"skipped": "ENTRY_WINDOW_MISSED"},
+        },
+    }
+    for key, state in states.items():
+        (cs / f"{key}_state.json").write_text(json.dumps(state))
+    rows = _rows(tmp_path, EVENING)
+    wing = _one(rows, "nifty_straddle_wing_paper")[0]
+    assert wing.status == bs.IN_TRADE
+    assert [leg["entry"] for leg in wing.positions[0]["legs"]] == [138.57, 157.35]
+    assert _one(rows, "expiry_straddle_sell_paper")[0].status == bs.NOT_TODAY
+    assert _one(rows, "nifty_iron_fly_positional_tp")[0].status == bs.MISSED
+    assert _one(rows, "open_estimate_paper")[0].headline == "no record from this bot yet"
