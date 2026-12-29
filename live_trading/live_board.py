@@ -511,8 +511,35 @@ def title(row: Row) -> str:
     return text.replace("$", "\\$")
 
 
+def _toggle(ident: str) -> None:
+    st.session_state["live_board_open"] ^= {ident}
+
+
+def _panel(ident: str, line: str) -> bool:
+    """A line with an arrow; True while open.
+
+    Not st.expander: Streamlit identifies that by its label, and a label carrying live
+    figures changes on every refresh, which closes it.
+    """
+    opened = st.session_state.setdefault("live_board_open", set())
+    is_open = ident in opened
+    arrow, text = st.columns([1, 16], vertical_alignment="center", gap="small")
+    arrow.button(
+        "",
+        key=f"lb_open_{ident}",
+        icon=":material/expand_more:" if is_open else ":material/chevron_right:",
+        type="tertiary",
+        on_click=_toggle,
+        args=(ident,),
+    )
+    text.markdown(line)
+    return is_open
+
+
 def _draw(row: Row) -> None:
-    with st.expander(title(row)):
+    if not _panel(f"{row.key}|{row.mode}|{row.account_id}", title(row)):
+        return
+    with st.container(border=True):
         if row.note:
             st.caption(row.note)
         for p in row.positions:
@@ -621,9 +648,10 @@ def _signals(oa_logs: Path) -> None:
         found = state.get("candidates") or []
         held = state.get("open_positions") or []
         scan = str(state.get("last_scan", ""))[:16].replace("T", " ")
-        with st.expander(
-            f"**{name}** · {len(found)} candidate(s) · {len(held)} tracked holding(s) · scanned {scan}"
-        ):
+        line = f"**{name}** · {len(found)} candidate(s) · {len(held)} tracked holding(s) · scanned {scan}"
+        if not _panel(f"screener|{name}", line):
+            continue
+        with st.container(border=True):
             if found:
                 st.caption("Candidates")
                 st.dataframe(found, hide_index=True, width="stretch")

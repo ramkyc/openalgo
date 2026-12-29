@@ -5,6 +5,8 @@ from datetime import datetime
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
+from streamlit.testing.v1 import AppTest
+
 from live_trading import live_board as lb  # noqa: E402
 from live_trading.shared import bot_status as bs  # noqa: E402
 
@@ -227,3 +229,23 @@ def test_basic_line_reads_the_state_file_when_the_journal_is_empty(tmp_path: Pat
     assert _one(rows, "expiry_straddle_sell_paper")[0].status == bs.NOT_TODAY
     assert _one(rows, "nifty_iron_fly_positional_tp")[0].status == bs.MISSED
     assert _one(rows, "open_estimate_paper")[0].headline == "no record from this bot yet"
+
+
+def test_an_opened_line_stays_open_when_its_figures_change() -> None:
+    def page() -> None:
+        import streamlit as st
+
+        from live_trading import live_board as lb
+        from live_trading.shared import bot_status as bs
+
+        st.session_state["n"] = st.session_state.get("n", 0) + 1
+        row = lb.Row("Bot", "bot", bs.WAITING, f"refresh {st.session_state['n']}", note="detail")
+        lb._draw(row)
+
+    app = AppTest.from_function(page).run()
+    assert not app.caption
+    app.button[0].click().run()
+    app.run()
+    assert [c.value for c in app.caption] == ["detail"]
+    app.button[0].click().run()
+    assert not app.caption
