@@ -214,25 +214,105 @@ def _log_performance(rows: list[dict], summary: dict) -> None:
         summary["warnings"].append(f"performance_db log failed: {e}")
 
 
+# A split or bonus changes the share count but not the money paid, so a quantity
+# mismatch whose total cost still agrees this closely is a corporate action.
+COST_TOLERANCE = 0.005
+
+DDL_CORPORATE_ACTIONS = """
+CREATE TABLE IF NOT EXISTS corporate_actions (
+    id         INTEGER PRIMARY KEY AUTOINCREMENT,
+    symbol     TEXT NOT NULL,
+    old_qty    INTEGER NOT NULL,
+    new_qty    INTEGER NOT NULL,
+    old_price  REAL NOT NULL,
+    new_price  REAL NOT NULL,
+    snapshot   TEXT NOT NULL,     -- broker snapshot that showed the new quantity
+    applied_at TEXT NOT NULL
+)
+"""
+
+
+def _read_only(path: str | Path) -> sqlite3.Connection:
+    # not the URI "mode=ro": that fails on a WAL database nobody else has open
+    if not Path(path).exists():
+        raise FileNotFoundError(path)
+    con = sqlite3.connect(str(path), timeout=10)
+    con.execute("PRAGMA query_only=1")
+    return con
+
+
 def check_drift(broker: str, db_path: str | Path | None = None,
                 portfolio_db: str | Path | None = None) -> dict:
     """Ledger open qty vs the latest portfolio.db broker snapshot (equity rows).
-    Returns {'ok': bool, 'snapshot': ts, 'diffs': [(symbol, ledger_qty, broker_qty)]}."""
+
+    Returns {'ok': bool, 'snapshot': ts, 'diffs': [(symbol, ledger_qty, broker_qty)],
+    'splits': [{symbol, old_qty, new_qty, old_price, new_price}]}. 'splits' are the
+    diffs whose total cost still matches, i.e. a split or bonus."""
     _, default_db = SCREENERS[broker]
-    con = sqlite3.connect(f"file:{Path(db_path or default_db)}?mode=ro", uri=True)
-    ledger: dict[str, int] = {}
-    for sym, q in con.execute("SELECT symbol, SUM(qty) FROM positions WHERE status='open' GROUP BY symbol"):
-        ledger[sym] = int(q)
+    con = _read_only(db_path or default_db)
+    ledger: dict[str, tuple[int, float]] = {}
+    for sym, q, cost in con.execute("SELECT symbol, SUM(qty), SUM(qty * entry_price) FROM positions "
+                                    "WHERE status='open' GROUP BY symbol"):
+        ledger[sym] = (int(q), float(cost or 0.0))
     con.close()
-    p = sqlite3.connect(f"file:{Path(portfolio_db or _PORTFOLIO_DB)}?mode=ro", uri=True)
+    p = _read_only(portfolio_db or _PORTFOLIO_DB)
     ts = p.execute("SELECT MAX(snap_ts) FROM holdings WHERE broker=?", [broker]).fetchone()[0]
-    held: dict[str, int] = {}
-    for sym, q in p.execute("SELECT norm_symbol, qty FROM holdings WHERE broker=? AND snap_ts=? AND kind='equity'", [broker, ts]):
-        held[normalise(sym)] = held.get(normalise(sym), 0) + int(q)
+    held: dict[str, tuple[int, float]] = {}
+    for sym, q, avg in p.execute("SELECT norm_symbol, qty, avg_cost FROM holdings "
+                                 "WHERE broker=? AND snap_ts=? AND kind='equity'", [broker, ts]):
+        oq, oc = held.get(normalise(sym), (0, 0.0))
+        held[normalise(sym)] = (oq + int(q), oc + int(q) * float(avg or 0.0))
     p.close()
-    diffs = [(s, ledger.get(s, 0), held.get(s, 0)) for s in sorted(set(ledger) | set(held))
-             if ledger.get(s, 0) != held.get(s, 0)]
-    return {"ok": not diffs, "snapshot": ts, "diffs": diffs}
+    diffs, splits = [], []
+    for sym in sorted(set(ledger) | set(held)):
+        lq, lc = ledger.get(sym, (0, 0.0))
+        bq, bc = held.get(sym, (0, 0.0))
+        if lq == bq:
+            continue
+        diffs.append((sym, lq, bq))
+        if lq > 0 and bq > 0 and lc > 0 and abs(bc - lc) <= COST_TOLERANCE * lc:
+            splits.append({"symbol": sym, "old_qty": lq, "new_qty": bq,
+                           "old_price": lc / lq, "new_price": lc / bq})
+    return {"ok": not diffs, "snapshot": ts, "diffs": diffs, "splits": splits}
+
+
+def apply_split(broker: str, symbol: str, db_path: str | Path | None = None,
+                portfolio_db: str | Path | None = None) -> dict:
+    """Restate the open position(s) in `symbol` after a split or bonus.
+
+    Quantity goes to the broker's figure and entry price is scaled so the total cost
+    is unchanged; no P&L is booked. Refuses unless check_drift still sees a split."""
+    db_path = Path(db_path or SCREENERS[broker][1])
+    drift = check_drift(broker, db_path, portfolio_db)
+    split = next((x for x in drift["splits"] if x["symbol"] == symbol), None)
+    if split is None:
+        raise ValueError(f"{symbol}: no split or bonus to apply for {broker}")
+    con = sqlite3.connect(str(db_path), timeout=30)
+    try:
+        con.execute("PRAGMA busy_timeout=10000")
+        con.execute(DDL_CORPORATE_ACTIONS)
+        con.execute("BEGIN IMMEDIATE")
+        rows = con.execute("SELECT id, qty, entry_price FROM positions WHERE symbol=? AND status='open'",
+                           [symbol]).fetchall()
+        if sum(r[1] for r in rows) != split["old_qty"]:
+            raise ValueError(f"{symbol}: the ledger changed while applying; reload and retry")
+        for pid, qty, price in rows:
+            new_qty, rest = divmod(qty * split["new_qty"], split["old_qty"])
+            if rest:
+                raise ValueError(f"{symbol}: {qty} shares do not scale to a whole number")
+            con.execute("UPDATE positions SET qty=?, entry_price=? WHERE id=?",
+                        [new_qty, price * qty / new_qty, pid])
+        con.execute("INSERT INTO corporate_actions (symbol, old_qty, new_qty, old_price, new_price, "
+                    "snapshot, applied_at) VALUES (?,?,?,?,?,?,?)",
+                    [symbol, split["old_qty"], split["new_qty"], split["old_price"], split["new_price"],
+                     drift["snapshot"], datetime.now().isoformat(timespec="seconds")])
+        con.commit()
+    except Exception:
+        con.rollback()
+        raise
+    finally:
+        con.close()
+    return split
 
 
 def _alert(msg: str) -> None:

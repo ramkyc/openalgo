@@ -6069,6 +6069,25 @@ def _ledger_drift(broker: str):
     return ledger_sync.check_drift(broker)
 
 
+def _split_prompt(broker: str, x: dict) -> None:
+    """Offer to restate a holding whose share count changed but whose total cost did not."""
+    st.info(f"🔀 Split or bonus detected: {x['symbol']} has {x['old_qty']} in the ledger at ₹{x['old_price']:,.2f}, "
+            f"the {broker} account now holds {x['new_qty']} at the same total cost "
+            f"(₹{x['new_price']:,.2f} each). Until applied, its MTM here is wrong.")
+    if st.button(f"Apply to the ledger: {x['symbol']} {x['old_qty']} → {x['new_qty']}",
+                 key=f"split_{broker}_{x['symbol']}"):
+        import sqlite3
+
+        from live_trading.shared import ledger_sync
+        try:
+            ledger_sync.apply_split(broker, x["symbol"])
+        except (ValueError, sqlite3.Error) as e:
+            st.error(f"Not applied: {e}")
+            return
+        _ledger_drift.clear()
+        st.rerun()
+
+
 def _ledger_drift_banner(broker: str) -> None:
     """Warn when the screener ledger's open quantities differ from the latest broker snapshot
     (portfolio_tracker/portfolio.db) -- i.e. a trade happened that the ledger never saw.
@@ -6079,8 +6098,15 @@ def _ledger_drift_banner(broker: str) -> None:
         return
     if r["ok"]:
         return
-    rows = ", ".join(f"{s} ledger {lq} vs broker {bq}" for s, lq, bq in r["diffs"][:8])
-    more = f" (+{len(r['diffs']) - 8} more)" if len(r["diffs"]) > 8 else ""
+    splits = r.get("splits", [])
+    for x in splits:
+        _split_prompt(broker, x)
+    split_names = {x["symbol"] for x in splits}
+    diffs = [d for d in r["diffs"] if d[0] not in split_names]
+    if not diffs:
+        return
+    rows = ", ".join(f"{s} ledger {lq} vs broker {bq}" for s, lq, bq in diffs[:8])
+    more = f" (+{len(diffs) - 8} more)" if len(diffs) > 8 else ""
     st.warning(f"⚠️ Ledger differs from the {broker} holdings snapshot ({r['snapshot']}): {rows}{more}. "
                f"MTM here may be off — replay with `python3 live_trading/shared/ledger_sync.py --state "
                f"<portfolio_tracker/data/rebalance/DATE_{broker}.json>` or use Confirm for manual trades.")
