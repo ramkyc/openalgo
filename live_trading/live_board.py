@@ -9,9 +9,11 @@ from __future__ import annotations
 
 import importlib.util
 import json
+import re
 import sqlite3
 import sys
 from collections.abc import Iterable
+from contextlib import closing
 from dataclasses import dataclass, field
 from datetime import datetime
 from datetime import time as dtime
@@ -385,6 +387,40 @@ def _basic_state(bot: Bot, state: dict | None, now: datetime) -> Row:
     return row
 
 
+_ENTRY = re.compile(
+    r"K \S+ (\S+)/(\S+) bid [(\[]([^)\]]*)[)\]].*?(?: wings (\S+)/(\S+) ask [(\[]([^)\]]*)[)\]])?$"
+)
+
+
+def _fill_straddle_entries(rows: list[Row], db: Path, now: datetime) -> None:
+    """Expiry Straddle publishes no leg entry prices; its ENTRY events record them."""
+    if not db.exists():
+        return
+    try:
+        with closing(sqlite3.connect(f"file:{db}?mode=ro", uri=True)) as con:
+            messages = con.execute(
+                "SELECT msg FROM events WHERE kind = 'ENTRY' AND ts LIKE ?", (f"{now:%Y-%m-%d}%",)
+            ).fetchall()
+        fills: dict[frozenset[str], dict[str, float]] = {}
+        for (msg,) in messages:
+            if m := _ENTRY.match(msg):
+                ce, pe, bids, wce, wpe, asks = m.groups()
+                prices = dict(zip((ce, pe), map(float, bids.split(",")), strict=True))
+                if wce:
+                    prices.update(zip((wce, wpe), map(float, asks.split(",")), strict=True))
+                fills[frozenset(prices)] = prices
+    except (sqlite3.Error, ValueError):
+        return  # the columns stay blank
+    for row in rows:
+        if row.mode != bs.PAPER:  # the events are the paper book's quotes, not broker fills
+            continue
+        for position in row.positions:
+            prices = fills.get(frozenset(leg["symbol"] for leg in position["legs"]), {})
+            for leg in position["legs"]:
+                if leg.get("entry") is None:
+                    leg["entry"] = prices.get(leg["symbol"])
+
+
 def build_rows(
     csf_logs: Path,
     oa_logs: Path,
@@ -436,6 +472,8 @@ def build_rows(
                     if bot.openalgo
                     else Row(bot.name, bot.key, NOT_STARTED, "no status yet today", basic=True)
                 ]
+            if bot.key == "expiry_straddle_sell_paper":
+                _fill_straddle_entries(rows, csf_logs / f"{bot.key}.db", now)
         except Exception as e:  # noqa: BLE001 — one bad file must not hide the other bots
             rows = [
                 Row(bot.name, bot.key, bs.ATTENTION, f"status unreadable ({type(e).__name__}: {e})")

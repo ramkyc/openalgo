@@ -1,6 +1,7 @@
 import json
 import sqlite3
 import sys
+from contextlib import closing
 from datetime import datetime
 from pathlib import Path
 
@@ -249,3 +250,23 @@ def test_an_opened_line_stays_open_when_its_figures_change() -> None:
     assert [c.value for c in app.caption] == ["detail"]
     app.button[0].click().run()
     assert not app.caption
+
+
+def test_expiry_straddle_leg_entries_come_from_its_entry_events(tmp_path: Path) -> None:
+    cs, _ = _dirs(tmp_path)
+    with closing(sqlite3.connect(cs / "expiry_straddle_sell_paper.db")) as con, con:
+        con.execute("CREATE TABLE events (ts TEXT, slot TEXT, kind TEXT, msg TEXT)")
+        for slot, tail in (("0916", ""), ("0916F", " wings WCE/WPE ask (7.51, 7.05)")):
+            msg = f"K 25350 CE/PE bid (58.7, 53.8) mid (58.85, 53.925) lot 65{tail}"
+            con.execute(
+                "INSERT INTO events VALUES (?, ?, 'ENTRY', ?)", (NOW.isoformat(), slot, msg)
+            )
+    straddle = [bs.leg("CE", "SELL", 650, None, 99.0), bs.leg("PE", "SELL", 650, None, 21.0)]
+    wings = [bs.leg("WCE", "BUY", 650, None, 10.0), bs.leg("WPE", "BUY", 650, None, 2.0)]
+    positions = [{"legs": straddle}, {"legs": [dict(x) for x in straddle] + wings}]
+    row = lb.Row(
+        "Expiry Straddle", "expiry_straddle_sell_paper", bs.IN_TRADE, "", positions=positions
+    )
+    lb._fill_straddle_entries([row], cs / "expiry_straddle_sell_paper.db", NOW)
+    assert [x["entry"] for x in row.positions[0]["legs"]] == [58.7, 53.8]
+    assert [x["entry"] for x in row.positions[1]["legs"]] == [58.7, 53.8, 7.51, 7.05]
