@@ -1588,12 +1588,12 @@ def _render_csf_mode(open_count: int, closed_rows: list[dict], booked: float, em
         st.caption(f"{len(closed_rows) - len(nets)} closed leg(s) have no net P&L of their own and are not in the total.")
 
 
-def _expired(expiry: str | None) -> bool:
-    """True for an expiry like '08OCT26' that is already past: a retired bot's state file can keep one."""
-    try:
-        return datetime.strptime(expiry or "", "%d%b%y").date() < date.today()
-    except ValueError:
-        return False
+def _active_state(key: str) -> dict | None:
+    """A bot's state for the Overview; nothing once the bot is retired."""
+    from live_trading import live_board
+
+    path = STATE_FILES.get(key)
+    return None if live_board.retired_state(key, path) else _load(path)
 
 
 def _render_csf_open(legs: list[dict], empty_text: str) -> None:
@@ -1763,7 +1763,7 @@ def render_portfolio_snapshot(ltps: dict, positionbook: dict | None = None):
     # _load_today_trades is now a module-level function above render_portfolio_snapshot.
 
     # ── BB Overbought ──────────────────────────────────────────────────────────
-    state = _load(STATE_FILES.get("NIFTY_BB_OB"))
+    state = _active_state("NIFTY_BB_OB")
     if state:
         t = state.get("active_trade")
         if t:
@@ -1778,7 +1778,7 @@ def render_portfolio_snapshot(ltps: dict, positionbook: dict | None = None):
             _add_open("BB Overbought", sym, "SELL PE", entry, ltp, sl, e4, qty, pnl, since)
 
     # ── Nifty BB Call Sell ─────────────────────────────────────────────────────
-    state = _load(STATE_FILES["NIFTY_BB_CE"]) or {}
+    state = _active_state("NIFTY_BB_CE") or {}
     t = state.get("active_trade")
     if t:
         entry, qty = float(t["entry"]), int(t["qty"])
@@ -1791,7 +1791,7 @@ def render_portfolio_snapshot(ltps: dict, positionbook: dict | None = None):
                             t["exit_reason"])
 
     # ── Nifty Trend Seller ─────────────────────────────────────────────────────
-    state = _load(STATE_FILES["NIFTY_TS"])
+    state = _active_state("NIFTY_TS")
     if state:
         for leg, t in state.get("active_trades", {}).items():
             if not t:
@@ -1816,7 +1816,7 @@ def render_portfolio_snapshot(ltps: dict, positionbook: dict | None = None):
                 )
 
     # ── SENSEX Trend Seller ────────────────────────────────────────────────────
-    state = _load(STATE_FILES["SENSEX_TS"])
+    state = _active_state("SENSEX_TS")
     if state:
         ce = state.get("active_trades", {}).get("CE")
         if ce:
@@ -1839,7 +1839,7 @@ def render_portfolio_snapshot(ltps: dict, positionbook: dict | None = None):
                 )
 
     # ── HTF PO3 ────────────────────────────────────────────────────────────────
-    state = _load(STATE_FILES["HTF_PO3"])
+    state = _active_state("HTF_PO3")
     if state:
         _htf_db_loaded = False  # load perf_db trades at most once per refresh
         for sym_key, label in (("NIFTY", "NIFTY PE"), ("BANKNIFTY", "BNIFTY PE")):
@@ -1872,7 +1872,7 @@ def render_portfolio_snapshot(ltps: dict, positionbook: dict | None = None):
                     )
 
     # ── BankNifty BB Opening Candle (3 independent simultaneous legs) ──────────
-    state = _load(STATE_FILES["BNF_BB_OC"])
+    state = _active_state("BNF_BB_OC")
     if state and state.get("legs"):
         legs = state["legs"]
         any_closed_today = False
@@ -1913,7 +1913,7 @@ def render_portfolio_snapshot(ltps: dict, positionbook: dict | None = None):
     # ── HA Options Bot — RETIRED 2026-07-10, failed Stage 11 paper-trading gate ─
 
     # ── BB Mean Reversion ─────────────────────────────────────────────────────
-    state = _load(STATE_FILES["BB_MEAN_REV"])
+    state = _active_state("BB_MEAN_REV")
     if state:
         t = state.get("active_trade")
         if t and isinstance(t, dict):
@@ -1938,7 +1938,7 @@ def render_portfolio_snapshot(ltps: dict, positionbook: dict | None = None):
                 )
 
     # ── NTS + OBI Gate ────────────────────────────────────────────────────────
-    state = _load(STATE_FILES["NTS_OBI"])
+    state = _active_state("NTS_OBI")
     if state:
         t = state.get("active_trade")
         if t and isinstance(t, dict):
@@ -1961,7 +1961,7 @@ def render_portfolio_snapshot(ltps: dict, positionbook: dict | None = None):
                 )
 
     # ── NIFTY MACD Map ─────────────────────────────────────────────────────────
-    state = _load(STATE_FILES["NIFTY_MACD_MAP"])
+    state = _active_state("NIFTY_MACD_MAP")
     if state:
         for leg_key, label in (("active_pe", "SELL PE"), ("active_ce", "SELL CE")):
             t = state.get(leg_key)
@@ -1987,7 +1987,7 @@ def render_portfolio_snapshot(ltps: dict, positionbook: dict | None = None):
                 )
 
     # ── BANKNIFTY Trend Pullback Positional (NRML positional, single ATM leg) ──
-    state = _load(STATE_FILES["BANKNIFTY_TREND_PULLBACK_POSITIONAL"])
+    state = _active_state("BANKNIFTY_TREND_PULLBACK_POSITIONAL")
     if state:
         pos = state.get("position")
         if pos and isinstance(pos, dict):
@@ -2019,10 +2019,10 @@ def render_portfolio_snapshot(ltps: dict, positionbook: dict | None = None):
         ("BANKNIFTY_EMA_SPREAD","BANKNIFTY EMA Spread","banknifty_ema_spread_bot"),
         ("SENSEX_EMA_SPREAD",   "SENSEX EMA Spread",   "sensex_ema_spread_bot"),
     ):
-        state = _load(STATE_FILES[_ema_key])
+        state = _active_state(_ema_key)
         if state:
             pos = state.get("position")
-            if pos and isinstance(pos, dict) and not _expired(pos.get("expiry")):
+            if pos and isinstance(pos, dict):
                 long_sym  = pos.get("long_sym", "")
                 short_sym = pos.get("short_sym", "")
                 entry_deb = float(pos.get("entry_debit", 0))
@@ -2048,7 +2048,7 @@ def render_portfolio_snapshot(ltps: dict, positionbook: dict | None = None):
                     )
 
     # ── NIFTY Iron Fly Weekly (NRML 4-leg short iron fly) ─────────────────────
-    state = _load(STATE_FILES["IRON_FLY_WEEKLY"])
+    state = _active_state("IRON_FLY_WEEKLY")
     if state and state.get("legs"):
         qty      = int(state.get("qty", 0))
         legs     = state.get("legs", {})
@@ -2093,7 +2093,7 @@ def render_portfolio_snapshot(ltps: dict, positionbook: dict | None = None):
                 _add_open(f"NIFTY Iron Fly ({leg_key})", sym, side, entry, ltp, sl, tgt, qty, pnl, entry_t)
 
     # ── BANKNIFTY Iron Fly Monthly (NRML 4-leg short iron fly) ────────────────
-    state = _load(STATE_FILES["BNF_IRON_FLY_MONTHLY"])
+    state = _active_state("BNF_IRON_FLY_MONTHLY")
     if state and state.get("legs"):
         qty      = int(state.get("qty", 0))
         legs     = state.get("legs", {})
@@ -2130,7 +2130,7 @@ def render_portfolio_snapshot(ltps: dict, positionbook: dict | None = None):
                 _add_open(f"BNF IF ({leg_key})", sym, side, entry, ltp, sl, tgt, qty, pnl, entry_t)
 
     # ── NIFTY ATM Straddle Scalp (MIS 2-leg short straddle, breakeven trail) ────
-    state = _load(STATE_FILES["NIFTY_ATM_STRADDLE"])
+    state = _active_state("NIFTY_ATM_STRADDLE")
     # MIS intraday — state file persists after the session; only today's trade belongs here
     if state and state.get("legs") and state.get("trade_date") == datetime.now().date().isoformat():
         qty       = int(state.get("qty", 0))
@@ -2160,7 +2160,7 @@ def render_portfolio_snapshot(ltps: dict, positionbook: dict | None = None):
                 _add_open(f"NIFTY ATM Straddle ({leg_key})", sym, side, entry, ltp, sl, target_rs, qty, pnl, entry_t)
 
     # ── ATM POC Reversion (MIS, per-option short/long tracks, up to 2 adds) ─────
-    state = _load(STATE_FILES["ATM_POC_REVERSION"])
+    state = _active_state("ATM_POC_REVERSION")
     # MIS intraday — skip a previous session's state left behind on a day the bot didn't run
     if state and state.get("tracks") and state.get("date") == datetime.now().date().isoformat():
         for opt_type, track in state.get("tracks", {}).items():
@@ -2193,7 +2193,7 @@ def render_portfolio_snapshot(ltps: dict, positionbook: dict | None = None):
                     _add_open(bot_label, sym, side, avg_entry, ltp, sl, tgt, qty, pnl, entry_t)
 
     # ── SENSEX Iron Fly Weekly (NRML 4-leg short iron fly, BFO) ─────────────────
-    state = _load(STATE_FILES["SENSEX_IRON_FLY_WEEKLY"])
+    state = _active_state("SENSEX_IRON_FLY_WEEKLY")
     if state and state.get("legs"):
         qty      = int(state.get("qty", 0))
         legs     = state.get("legs", {})
@@ -2240,7 +2240,7 @@ def render_portfolio_snapshot(ltps: dict, positionbook: dict | None = None):
     #    all 6 legs — see be_lower/be_upper/profit_target in the state), so
     #    those columns are passed as 0.0, matching the Iron Fly/BNF IF pattern
     #    for non-primary legs.
-    fbl_state = _load(STATE_FILES["FLAT_BLUE_LINE_MONTHLY"])
+    fbl_state = _active_state("FLAT_BLUE_LINE_MONTHLY")
     if fbl_state:
         for instrument in ("NIFTY", "BANKNIFTY"):
             inst_state = fbl_state.get(instrument) if isinstance(fbl_state, dict) else None
@@ -2286,7 +2286,7 @@ def render_portfolio_snapshot(ltps: dict, positionbook: dict | None = None):
     # Gap Fade EOD — RETIRED 2026-06-04
 
     # ── NIFTY MA Cross Seller (NRML overnight, 1 leg: ATM CE or PE) ───────────
-    ma_cross_state = _load(STATE_FILES.get("NIFTY_MA_CROSS_SELLER"))
+    ma_cross_state = _active_state("NIFTY_MA_CROSS_SELLER")
     if ma_cross_state:
         t = ma_cross_state.get("active_trade")
         if t and isinstance(t, dict):
@@ -2314,7 +2314,7 @@ def render_portfolio_snapshot(ltps: dict, positionbook: dict | None = None):
                 )
 
     # ── MACD M2 Sell Options (multi-instrument, keyed by instrument name) ────
-    macd_m2_state = _load(STATE_FILES.get("MACD_M2_SELL"))
+    macd_m2_state = _active_state("MACD_M2_SELL")
     if macd_m2_state:
         for inst, pos in macd_m2_state.get("positions", {}).items():
             if not isinstance(pos, dict):
@@ -2344,7 +2344,7 @@ def render_portfolio_snapshot(ltps: dict, positionbook: dict | None = None):
                 )
 
     # ── NIFTY GEX ICT V2 (breakout-only, sell-side, 1 leg: ATM CE or PE) ─────
-    gex_ict_v2_state = _load(STATE_FILES["NIFTY_GEX_ICT_V2"])
+    gex_ict_v2_state = _active_state("NIFTY_GEX_ICT_V2")
     if gex_ict_v2_state:
         t = gex_ict_v2_state.get("active_trade")
         if t and isinstance(t, dict):
@@ -2377,7 +2377,7 @@ def render_portfolio_snapshot(ltps: dict, positionbook: dict | None = None):
     #    candidates, reconciled against the real broker positionbook by symbol
     #    exactly like every order-placing bot's block above; the screener
     #    itself never calls placeorder()) ────────────────────────────────────
-    vp_state = _load(STATE_FILES.get("VP_SWING_SCREENER"))
+    vp_state = _active_state("VP_SWING_SCREENER")
     if vp_state:
         for pos in vp_state.get("open_positions", []):
             sym    = pos.get("symbol", "")
@@ -2397,7 +2397,7 @@ def render_portfolio_snapshot(ltps: dict, positionbook: dict | None = None):
 
     # ── VP Swing Screener (Daily) — same signal-only reconciliation pattern
     #    as the 60-min screener above, just against its own state file. ────
-    vp_daily_state = _load(STATE_FILES.get("VP_SWING_SCREENER_DAILY"))
+    vp_daily_state = _active_state("VP_SWING_SCREENER_DAILY")
     if vp_daily_state:
         for pos in vp_daily_state.get("open_positions", []):
             sym    = pos.get("symbol", "")
@@ -9524,7 +9524,7 @@ def render_bnf_trend_pullback_panel(ltps: dict):
                     f'<span style="font-weight:600;font-size:1.02em">BANKNIFTY</span>'
                     f'<span style="background:{badge_bg};color:{badge_fg};font-size:.72em;'
                     f'padding:2px 8px;border-radius:8px">{badge_txt}</span></div>'
-                    + _row("LTP", f"{ltp_val:,.2f}" if ltp_val else "—")
+                    + _row(f"Price at {last_update[11:16]}", f"{ltp_val:,.2f}" if ltp_val else "—")
                     + _row("Regime since", since_ts)
                     + _row("Pullback pierce", f"{pierce_ts} → {trade_dir}" if pierce else "—")
                     + _row("Awaiting confirmation", "✅ Yes" if awaiting else "➖ No")
@@ -9535,7 +9535,9 @@ def render_bnf_trend_pullback_panel(ltps: dict):
 
                 if last_update:
                     age_sec, age_label = _staleness(last_update)
-                    st.caption(f"State freshness: {age_label}")
+                    # the bot saves this card every 15 minutes; the live price is in the top line
+                    note = age_label if age_sec > 1200 else "saved every 15 minutes"
+                    st.caption(f"Saved at {last_update[11:16]} · {note}")
 
                 if position:
                     st.markdown("### 📌 Open Position")
@@ -12551,7 +12553,7 @@ def render_straddle_spike_fade_panel(ltps: dict):
                 fresh = age is not None and age < 300
                 c1, c2, c3 = st.columns(3)
                 c1.metric("Process phase", state.get("phase", "?"))
-                c2.metric("Trade date", state.get("trade_date", "?"))
+                c2.metric("Trade date", state.get("trade_date") or state.get("date", "?"))
                 c3.metric("Heartbeat", f"{int(age)}s ago" if age is not None else "—", "alive" if fresh else "STALE",
                           delta_color="normal" if fresh else "inverse")
                 st.markdown("**Per-index phase**")
@@ -12678,7 +12680,7 @@ def _paper_state_strip(bot: str) -> None:
         pass
     c1, c2, c3, c4 = st.columns(4)
     c1.metric("Process phase", state.get("phase", "?"))
-    c2.metric("Trade date", state.get("date", "?"))
+    c2.metric("Trade date", state.get("trade_date") or state.get("date", "?"))
     c3.metric("Heartbeat", f"{int(age)}s ago" if age is not None else "—")
     c4.metric("Signals today", " · ".join(f"{k} {v}" for k, v in (state.get("signals") or {}).items() if v) or "none")
     if age is not None and age > 300 and state.get("phase") == "RUNNING":
@@ -12995,7 +12997,7 @@ def render_straddle_scalp_live_panel(ltps: dict):
             c = st.columns(4)
             c[0].metric("Mode", state.get("mode", "?"))
             c[1].metric("Phase", state.get("phase", "?"))
-            c[2].metric("Trade date", state.get("trade_date", "?"))
+            c[2].metric("Trade date", state.get("trade_date") or state.get("date", "?"))
             c[3].metric("Heartbeat", f"{int(age)}s ago" if age is not None else "—")
             today = datetime.now().date().isoformat()
             tr = _paper_db(BOT, "SELECT * FROM trades WHERE trade_date=? ORDER BY id", (today,))
@@ -13138,7 +13140,7 @@ def render_range_lock_panel(ltps: dict):
             for state in states:
                 c = st.columns(4)
                 c[0].metric("Mode", state.get("mode", "—")); c[1].metric("Phase", state.get("phase", "—"))
-                c[2].metric("Trade date", state.get("date", "—")); c[3].metric("Account", state.get("broker", "—"))
+                c[2].metric("Trade date", state.get("trade_date") or state.get("date", "?")); c[3].metric("Account", state.get("broker", "—"))
                 if state.get("reason"):
                     st.info(state["reason"])
                 if state.get("phase") == "HALTED":
@@ -13211,7 +13213,7 @@ def render_expiry_straddle_sell_panel(ltps: dict):
     if tab_today.open:
         with tab_today:
             c = st.columns(3)
-            c[0].metric("Phase", state.get("phase", "?")); c[1].metric("Trade date", state.get("date", "?"))
+            c[0].metric("Phase", state.get("phase", "?")); c[1].metric("Trade date", state.get("trade_date") or state.get("date", "?"))
             c[2].metric("Heartbeat", str(state.get("heartbeat_at", "—"))[:19])
             today = datetime.now().date().isoformat()
             rows = _paper_db(BOT, "SELECT date,slot,status,reason,strike,entry_ts,entry_mid_sum,stop_level,max_mid_sum,exit_kind,"
@@ -13279,7 +13281,7 @@ def render_nifty_open_strangle300_panel(ltps: dict):
                 except Exception:
                     st.error("Bot state has no readable heartbeat.")
             c = st.columns(4)
-            c[0].metric("Phase", state.get("phase", "?")); c[1].metric("Trade date", state.get("trade_date", "?"))
+            c[0].metric("Phase", state.get("phase", "?")); c[1].metric("Trade date", state.get("trade_date") or state.get("date", "?"))
             c[2].metric("Day status", day.get("status", "—")); c[3].metric("Heartbeat", str(state.get("heartbeat_at", "—"))[11:19] or "—")
             if day.get("date") != today:
                 st.caption("No position today.")
@@ -13400,7 +13402,7 @@ def render_straddle_wing_panel(ltps: dict):
     if tab_today.open:
         with tab_today:
             c = st.columns(3)
-            c[0].metric("Phase", state.get("phase", "?")); c[1].metric("Trade date", state.get("trade_date", "?"))
+            c[0].metric("Phase", state.get("phase", "?")); c[1].metric("Trade date", state.get("trade_date") or state.get("date", "?"))
             c[2].metric("Heartbeat", str(state.get("heartbeat_at", "—"))[:19])
             w = state.get("week")
             if w:
@@ -13457,7 +13459,7 @@ def render_triple_calendar_panel(ltps: dict):
                 pass
             c = st.columns(4)
             c[0].metric("Process phase", state.get("phase", "—"))
-            c[1].metric("Trade date", state.get("trade_date", "—"))
+            c[1].metric("Trade date", state.get("trade_date") or state.get("date", "?"))
             c[2].metric("Heartbeat", f"{int(age)}s ago" if age is not None else "—")
             c[3].metric("Open trades", len(state.get("positions", [])))
             if state.get("phase") == "RUNNING" and age is not None and age > 300:
@@ -13541,7 +13543,7 @@ def render_banknifty_atm_carry_sell_panel(ltps: dict):
     if tab_today.open:
         with tab_today:
             c = st.columns(3)
-            c[0].metric("Phase", state.get("phase", "?")); c[1].metric("Trade date", state.get("trade_date", "?"))
+            c[0].metric("Phase", state.get("phase", "?")); c[1].metric("Trade date", state.get("trade_date") or state.get("date", "?"))
             c[2].metric("Heartbeat", str(state.get("heartbeat_at", "—"))[:19])
             st.markdown("**Open positions**")
             op = _paper_db(BOT, "SELECT cycle_id,leg,symbol,strike,expiry,qty,entry_ts,entry_px,target_px,stop_px,dte,max_mid,min_mid "
@@ -13651,7 +13653,7 @@ def render_open_pair_live_panel(ltps: dict):
         with tab_today:
             c = st.columns(4)
             c[0].metric("Phase", state.get("phase", "?")); c[1].metric("Mode", state.get("mode", "?"))
-            c[2].metric("Trade date", state.get("trade_date", "?")); c[3].metric("Heartbeat", str(state.get("heartbeat_at", "—"))[:19])
+            c[2].metric("Trade date", state.get("trade_date") or state.get("date", "?")); c[3].metric("Heartbeat", str(state.get("heartbeat_at", "—"))[:19])
             if state.get("current_mtm") is not None:
                 st.metric("Open MTM (gross, ₹)", f"{state['current_mtm']:,.0f}")
             if state.get("skip_reason"):
@@ -14116,7 +14118,7 @@ def render_nifty_btst_option_buying_panel(ltps: dict):
             c = st.columns(4)
             c[0].metric("Mode", mode)
             c[1].metric("Phase", state.get("phase", "—"))
-            c[2].metric("Trade date", state.get("date", "—"))
+            c[2].metric("Trade date", state.get("trade_date") or state.get("date", "?"))
             c[3].metric("Heartbeat", f"{int(age)}s ago" if age is not None else "—")
             if age is not None and age > 300 and state.get("phase") == "RUNNING":
                 st.error("Heartbeat is stale while phase=RUNNING — check the bot process.")
@@ -14227,7 +14229,7 @@ def render_banknifty_btst_breakout_panel(ltps: dict):
             c = st.columns(4)
             c[0].metric("Mode", mode)
             c[1].metric("Phase", state.get("phase", "—"))
-            c[2].metric("Trade date", state.get("date", "—"))
+            c[2].metric("Trade date", state.get("trade_date") or state.get("date", "?"))
             c[3].metric("Heartbeat", f"{int(age)}s ago" if age is not None else "—")
             if age is not None and age > 300 and state.get("phase") == "RUNNING":
                 st.error("Heartbeat is stale while phase=RUNNING — check the bot process.")
@@ -14335,7 +14337,7 @@ def render_time_value_sell_panel(ltps: dict):
                 pass
             c = st.columns(3)
             c[0].metric("Phase", state.get("phase", "?"))
-            c[1].metric("Trade date", state.get("date", "?"))
+            c[1].metric("Trade date", state.get("trade_date") or state.get("date", "?"))
             c[2].metric("Heartbeat", f"{int(age)}s ago" if age is not None else "—")
             if age is not None and age > 300 and state.get("phase") == "RUNNING":
                 st.error("Heartbeat is stale while phase=RUNNING — check the bot process.")
@@ -14440,7 +14442,7 @@ def render_nifty_expiry_hourly_straddle_panel(ltps: dict):
             c = st.columns(5)
             c[0].metric("Mode", mode)
             c[1].metric("Phase", state.get("phase", "?") if state_today else "no state today")
-            c[2].metric("Trade date", state.get("trade_date", "—"))
+            c[2].metric("Trade date", state.get("trade_date") or state.get("date", "?"))
             c[3].metric("Heartbeat", f"{int(age)}s ago" if age is not None else "—")
             c[4].metric("Lots / leg", state.get("n_lots", "—"))
             if age is not None and age > 300 and state_today and state.get("phase") == "RUNNING":
@@ -14850,7 +14852,7 @@ def _paper_state_strip_ema(bot: str) -> None:
         pass
     c1, c2, c3, c4 = st.columns(4)
     c1.metric("Process phase", state.get("phase", "?"))
-    c2.metric("Trade date", state.get("date", "?"))
+    c2.metric("Trade date", state.get("trade_date") or state.get("date", "?"))
     c3.metric("Heartbeat", f"{int(age)}s ago" if age is not None else "—")
     c4.metric("Open position", state.get("open") or "flat")
     if age is not None and age > 300 and state.get("phase") == "RUNNING":
@@ -15368,7 +15370,7 @@ def _paper_state_strip_vwap(bot: str, state: dict) -> None:
     opn = state.get("open") or {}
     c = st.columns(6)
     c[0].metric("Process phase", state.get("phase", "?"))
-    c[1].metric("Trade date", state.get("date", "?"))
+    c[1].metric("Trade date", state.get("trade_date") or state.get("date", "?"))
     c[2].metric("Heartbeat", f"{int(age)}s ago" if age is not None else "—")
     c[3].metric("Open positions", ", ".join(f"{s} {p['opt_sym']}" for s, p in opn.items()) or "flat")
     c[4].metric("Bearish side (CE)", "done" if state.get("bear_side_done") else "watching")

@@ -333,5 +333,35 @@ def test_openalgo_realised_is_net_of_costs(tmp_path):
 
 
 def test_a_stop_level_already_in_the_text_is_not_repeated():
-    source = Path(lb.__file__).read_text()
-    assert 'level in lv["text"]' in source
+    lv = {"text": "straddle mid +20% at 135.34", "level": 135.34, "now": 88.0}
+    assert lb.level_text(lv) == "straddle mid +20% at 135.34, now 88.00"
+
+
+def test_a_retired_bots_state_file_is_ignored():
+    path = Path("logs/sensex_ema_spread_state.json")
+    assert lb.retired_state("SENSEX_EMA_SPREAD", path)
+    assert lb.retired_state("BNF_BB_OC", None)
+    assert not lb.retired_state("BB_MEAN_REV", Path("logs/bb_mean_reversion_state.json"))
+
+
+def test_overview_reads_no_state_file_past_the_retirement_check():
+    source = (Path(lb.__file__).parent / "streamlit_dashboard.py").read_text()
+    overview = source.split("def render_portfolio_snapshot")[1].split("# ── Untracked positions")[0]
+    assert "_load(STATE_FILES" not in overview
+
+
+def test_a_rupee_loss_limit_is_not_repeated_as_a_negative_level():
+    lv = {"text": "basket loss ₹26,803", "level": -26802.75, "now": -9548.5}
+    assert lb.level_text(lv) == f"basket loss ₹26,803; now at {lb.rupees(-9548.5)}"
+
+
+def test_a_price_stop_shows_its_level_and_the_price_now():
+    lv = {"text": "ask +50%", "level": 278.4, "now": 186.45}
+    assert lb.level_text(lv) == "ask +50% at 278.40, now 186.45"
+
+
+def test_every_trade_date_tile_reads_both_spellings():
+    source = (Path(lb.__file__).parent / "streamlit_dashboard.py").read_text()
+    tiles = [x for x in source.split("\n") if 'metric("Trade date"' in x]
+    assert tiles
+    assert all('state.get("trade_date") or state.get("date"' in x for x in tiles)

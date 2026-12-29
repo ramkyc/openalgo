@@ -22,6 +22,7 @@ from pathlib import Path
 import streamlit as st
 
 from live_trading import csf_snapshot
+from live_trading.shared import bot_registry
 from live_trading.shared import bot_status as bs
 
 NOT_STARTED = "NOT_STARTED"
@@ -560,6 +561,17 @@ PAGES = {
 }
 
 
+# state files whose name does not give the bot's registry id
+_STATE_BOT = {"BNF_BB_OC": "banknifty_bb_opening_candle_bot"}
+
+
+def retired_state(key: str, path: Path | None) -> bool:
+    """True if a STATE_FILES entry belongs to a retired bot, whose old file may still show a position."""
+    stem = path.stem.removesuffix("_state") if path else ""
+    ids = (_STATE_BOT.get(key), key, stem, f"{stem}_bot")
+    return any(i in bot_registry.BOT_META and not bot_registry.is_active(i) for i in ids if i)
+
+
 def current_rows(csf_logs: Path, oa_logs: Path, now: datetime) -> tuple[list[Row], list[str]]:
     """The board's lines as of now. Every page takes its live figures from here."""
     try:
@@ -605,6 +617,17 @@ def open_legs(rows: list[Row]) -> list[dict]:
         for position in row.positions
         for leg in position["legs"]
     ]
+
+
+def level_text(lv: dict) -> str:
+    """A stop or target in words, with its trigger level and where it stands now."""
+    level, now = lv.get("level"), lv.get("now")
+    if level is not None and level < 0:  # a rupee loss limit, already named in the text
+        return lv["text"] + ("" if now is None else f"; now at {rupees(now)}")
+    shown = None if level is None else f"{level:,.2f}"
+    nums = "" if shown is None or shown in lv["text"] else f" at {shown}"
+    nums += "" if now is None else f", now {now:,.2f}"
+    return f"{lv['text']}{nums}"
 
 
 def draw_bot(csf_logs: Path, oa_logs: Path, key: str) -> None:
@@ -689,10 +712,7 @@ def _details(row: Row) -> None:
             for key, label in (("sl", "SL"), ("tp", "TP")):
                 lv = p.get(key)
                 if lv:
-                    level = None if lv.get("level") is None else f"{lv['level']:,.2f}"
-                    nums = "" if level is None or level in lv["text"] else f" at {level}"
-                    nums += "" if lv.get("now") is None else f", now {lv['now']:,.2f}"
-                    parts.append(f"{label}: {lv['text']}{nums}")
+                    parts.append(f"{label}: {level_text(lv)}")
                 elif not row.basic:
                     parts.append(f"{label}: none")
             if p.get("exit_at"):
