@@ -1568,20 +1568,19 @@ def _render_csf_table(rows: list[dict], closed: bool) -> None:
                  width="stretch", hide_index=True)
 
 
-def _render_csf_mode(open_rows: list[dict], closed_rows: list[dict], empty_text: str) -> None:
+def _render_csf_mode(open_count: int, closed_rows: list[dict], booked: float, empty_text: str) -> None:
     """One mode's cs_fyers rows with its own totals. Live and paper are never added together."""
-    if not open_rows and not closed_rows:
+    if not open_count and not closed_rows and not booked:
         st.caption(empty_text)
         return
     nets = [r["Net ₹"] for r in closed_rows if r["Net ₹"] is not None]
     c1, c2, c3 = st.columns(3)
-    c1.metric("Open positions", len(open_rows))
+    c1.metric("Open legs", open_count)
     c2.metric("Closed today", len(closed_rows))
-    c3.metric("Realized net P&L", f"₹{sum(nets):+,.0f}" if nets else "—",
-              help="After costs. Open positions are not included.")
-    if open_rows:
-        st.markdown("**Open**")
-        _render_csf_table(open_rows, closed=False)
+    c3.metric("Realised today (net)", f"₹{booked:+,.0f}", help="After costs. The same figure as on the Live Board.")
+    if abs(booked - sum(nets)) >= 1:
+        st.caption(f"₹{booked - sum(nets):+,.0f} of this was booked on legs already closed inside positions that "
+                   "are still open. Those legs are listed here once the whole position closes.")
     if closed_rows:
         st.markdown("**Closed today**")
         _render_csf_table(closed_rows, closed=True)
@@ -1589,19 +1588,49 @@ def _render_csf_mode(open_rows: list[dict], closed_rows: list[dict], empty_text:
         st.caption(f"{len(closed_rows) - len(nets)} closed leg(s) have no net P&L of their own and are not in the total.")
 
 
+def _expired(expiry: str | None) -> bool:
+    """True for an expiry like '08OCT26' that is already past: a retired bot's state file can keep one."""
+    try:
+        return datetime.strptime(expiry or "", "%d%b%y").date() < date.today()
+    except ValueError:
+        return False
+
+
+def _render_csf_open(legs: list[dict], empty_text: str) -> None:
+    """Open cs_fyers legs as the Live Board has them. Live and paper are never added together."""
+    if not legs:
+        st.caption(empty_text)
+        return
+    priced = [x["MTM ₹"] for x in legs if x["MTM ₹"] is not None]
+    st.metric("Open MTM (gross, as on the Live Board)", f"₹{sum(priced):+,.0f}" if priced else "—",
+              help=f"{len(legs) - len(priced)} leg(s) without a live price are left out.")
+    money = lambda v: "—" if pd.isna(v) else f"₹{v:,.2f}"
+    df = pd.DataFrame(legs)[["Bot", "Symbol", "Side", "Qty", "Entry ₹", "LTP ₹", "MTM ₹"]]
+    st.dataframe(df.style.format({"Entry ₹": money, "LTP ₹": money, "MTM ₹": money,
+                                  "Qty": lambda v: "—" if pd.isna(v) else f"{v:,.0f}"}),
+                 width="stretch", hide_index=True)
+
+
 def _render_csf_sections() -> None:
     """Live (real money) from cs_fyers, then the start of the Paper section with the cs_fyers paper bots."""
+    from live_trading import live_board
     from live_trading.csf_snapshot import LIVE, PAPER, collect
-    open_rows, closed_rows, warnings = collect(SPIKE_FADE_LOGS)
+    _, closed_rows, warnings = collect(SPIKE_FADE_LOGS)
+    board, _ = live_board.current_rows(SPIKE_FADE_LOGS, BOT_LOG_DIR, datetime.now())
+    csf_keys = {b.key for b in live_board.ROSTER if not b.openalgo}
+    mine = [r for r in board if r.key in csf_keys]
+    legs = live_board.open_legs(mine)
+    booked = lambda mode: sum(r.realised or 0 for r in mine if r.mode == mode)
     pick = lambda rows, mode: [r for r in rows if r["Mode"] == mode]
 
     st.markdown("### 🔴 Live (real money)")
-    _render_csf_mode(pick(open_rows, LIVE), pick(closed_rows, LIVE), "No live positions or trades today.")
+    _render_csf_open(pick(legs, LIVE), "No open live positions.")
+    _render_csf_mode(len(pick(legs, LIVE)), pick(closed_rows, LIVE), booked(LIVE), "No live trades closed today.")
     st.markdown("---")
     st.markdown("### 📝 Paper")
     st.markdown("#### cs_fyers bots")
-    _render_csf_mode(pick(open_rows, PAPER), pick(closed_rows, PAPER), "No paper positions or trades today.")
-    st.caption("Open cs_fyers positions show no live price or MTM here; see the bot's own page.")
+    _render_csf_open(pick(legs, PAPER), "No open paper positions.")
+    _render_csf_mode(len(pick(legs, PAPER)), pick(closed_rows, PAPER), booked(PAPER), "No paper trades closed today.")
     for warning in warnings:
         st.caption(f"⚠️ {warning}")
     st.markdown("---")
@@ -1889,20 +1918,21 @@ def render_portfolio_snapshot(ltps: dict, positionbook: dict | None = None):
         t = state.get("active_trade")
         if t and isinstance(t, dict):
             sym   = t.get("symbol", "")
-            entry = float(t.get("entry_prem", 0))
-            sl    = float(t.get("sl_prem", 0))
+            entry = float(t.get("entry_opt", 0))   # the bot BUYS this put
+            sl    = float(t.get("sl_opt", 0))
+            tgt   = float(t.get("tp_opt", 0))
             qty   = int(t.get("qty", 0))
             ltp   = ltps.get(sym, entry)
-            pnl   = (entry - ltp) * qty
+            pnl   = (ltp - entry) * qty if entry else 0.0
             since = t.get("entry_time", "")[:16].replace("T", " ")
-            _add_open("BB Mean Rev", sym, "SELL PE", entry, ltp, sl, 0.0, qty, pnl, since)
+            _add_open("BB Mean Rev", sym, "BUY PE", entry, ltp, sl, tgt, qty, pnl, since)
         # Closed today — fall back to performance_db
         for t in _load_today_trades("bb_mean_reversion_bot"):
             sym = t["symbol"]
             if sym not in open_state_symbols:
                 opt = "PE" if sym.upper().endswith("PE") else "CE"
                 _add_closed_from_db(
-                    f"BB Mean Rev ({opt})", sym, f"SELL {opt}",
+                    f"BB Mean Rev ({opt})", sym, f"BUY {opt}",
                     t["entry_price"], t["exit_price"],
                     t["quantity"], t.get("net_pnl") or t["gross_pnl"], t["exit_reason"],
                 )
@@ -1992,7 +2022,7 @@ def render_portfolio_snapshot(ltps: dict, positionbook: dict | None = None):
         state = _load(STATE_FILES[_ema_key])
         if state:
             pos = state.get("position")
-            if pos and isinstance(pos, dict):
+            if pos and isinstance(pos, dict) and not _expired(pos.get("expiry")):
                 long_sym  = pos.get("long_sym", "")
                 short_sym = pos.get("short_sym", "")
                 entry_deb = float(pos.get("entry_debit", 0))
@@ -2068,7 +2098,6 @@ def render_portfolio_snapshot(ltps: dict, positionbook: dict | None = None):
         qty      = int(state.get("qty", 0))
         legs     = state.get("legs", {})
         entry_t  = (state.get("entry_time") or "")[:16].replace("T", " ")
-        net_cr   = float(state.get("net_credit_per_unit", 0))
         closed   = state.get("closed", False)
         exit_rsn = state.get("exit_reason")
 
@@ -2087,12 +2116,9 @@ def render_portfolio_snapshot(ltps: dict, positionbook: dict | None = None):
 
             if "sell" in leg_key:
                 pnl = (entry - ltp) * qty
-                sl  = entry * 2.0
-                tgt = net_cr * 0.5 * qty if not closed else 0.0
             else:
                 pnl = (ltp - entry) * qty
-                sl  = 0.0
-                tgt = 0.0
+            sl, tgt = 0.0, 0.0   # no per-leg stop or target: the bot exits the whole fly on its MTM
 
             if closed:
                 # NRML monthly — state persists; only show as closed today if exit was today
@@ -2325,8 +2351,7 @@ def render_portfolio_snapshot(ltps: dict, positionbook: dict | None = None):
             sym      = t.get("symbol", "")
             opt_type = t.get("opt_type", "CE")
             entry    = float(t.get("entry_prem", 0))
-            sl       = float(t.get("spot_stop", 0) or 0)
-            tgt      = float(t.get("spot_target1", 0) or 0) if t.get("spot_target1") is not None else 0.0
+            sl, tgt  = 0.0, 0.0   # its stop and target are NIFTY index levels, not option prices
             qty      = int(t.get("qty", 0))
             ltp      = ltps.get(sym, entry)
             pnl      = (entry - ltp) * qty
@@ -2519,6 +2544,11 @@ def render_portfolio_snapshot(ltps: dict, positionbook: dict | None = None):
     c4.metric("Realized P&L",
               f"{'+'if realized>=0 else ''}₹{realized:,.0f}",
               delta=None)
+    screened = [r for r in open_rows if "Screener" in r["Bot"]]
+    if screened:
+        held = sum(r["MTM ₹"] for r in screened)
+        st.caption(f"Open MTM above includes ₹{held:+,.0f} on {len(screened)} screener holding(s), which are not bot "
+                   f"trades and are not on the Live Board. Bots alone: ₹{live_mtm - held:+,.0f}.")
 
     st.markdown("---")
 
@@ -11985,7 +12015,10 @@ def render_nifty_gex_ict_v2_panel(ltps: dict):
                 d1, d2, d3, d4 = st.columns(4)
                 d1.metric("Trades Today", trades_today)
                 d2.metric("Wins Today", f"{wins_today}/{trades_today}" if trades_today else "—")
-                d3.metric("P&L Today", f"₹{pnl_today:+,.0f}")
+                closed_today = _load_today_trades("nifty_gex_ict_v2_bot")
+                if closed_today:  # the state file keeps P&L before costs; the trade record has it after
+                    pnl_today = sum(t["net_pnl"] if t["net_pnl"] is not None else t["gross_pnl"] for t in closed_today)
+                d3.metric("P&L Today (net)", f"₹{pnl_today:+,.0f}")
                 d4.metric("Module", (module or "—").upper())
 
                 st.markdown("---")
@@ -15657,7 +15690,22 @@ def _render_portfolio_fragment(sym_exchange):
         return
     positionbook = _fetch_positionbook_full()
     ltps         = _all_ltps(sym_exchange, pb=positionbook)
-    render_portfolio_snapshot(ltps, positionbook=positionbook)
+    render_portfolio_snapshot({**ltps, **_board_quotes()}, positionbook=positionbook)
+
+
+def _board_quotes() -> dict[str, float]:
+    from live_trading import live_board
+    rows, _ = live_board.current_rows(SPIKE_FADE_LOGS, BOT_LOG_DIR, datetime.now())
+    return live_board.published_quotes(rows)
+
+
+@st.fragment(run_every=10)
+def _render_bot_strip_fragment():
+    """The bot page's Live Board lines. Called unconditionally, like the Overview fragment above."""
+    from live_trading import live_board
+    key = live_board.PAGES.get(st.session_state.get("nav_view"))
+    if key:
+        live_board.draw_bot(SPIKE_FADE_LOGS, BOT_LOG_DIR, key)
 
 
 def _sibling_url(port: int, path: str = "/") -> str:
@@ -15928,6 +15976,7 @@ def main():
     else:
         positionbook = _fetch_positionbook_full()
         ltps         = _all_ltps(sym_exchange, pb=positionbook)   # positionbook first, multiquotes fallback
+        ltps         = {**ltps, **_board_quotes()}
 
     # ── Portfolio Snapshot (self-refreshing fragment) ───────────────────────
     # Called unconditionally at a fixed script position so it never becomes an
@@ -15938,6 +15987,7 @@ def main():
 
     from live_trading.order_desk_page import render_page_switch
     render_page_switch(view)          # Paper / Live box on the pages of bots that can place orders
+    _render_bot_strip_fragment()      # status and live P&L, the same as on the Live Board
 
     # ── View Routing ────────────────────────────────────────────────────────
     if view == "🚦 Live Board":

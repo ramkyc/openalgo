@@ -270,3 +270,68 @@ def test_expiry_straddle_leg_entries_come_from_its_entry_events(tmp_path: Path) 
     lb._fill_straddle_entries([row], cs / "expiry_straddle_sell_paper.db", NOW)
     assert [x["entry"] for x in row.positions[0]["legs"]] == [58.7, 53.8]
     assert [x["entry"] for x in row.positions[1]["legs"]] == [58.7, 53.8, 7.51, 7.05]
+
+
+def _held_row(**kwargs) -> lb.Row:
+    leg = {"symbol": "BNFPE", "side": "BUY", "qty": 180, "entry": 896.2, "ltp": 920.0}
+    return lb.Row(
+        "BB Mean Reversion",
+        "bb_mean_reversion_bot",
+        "IN_TRADE",
+        "",
+        positions=[{"legs": [leg]}],
+        **kwargs,
+    )
+
+
+def test_other_pages_take_the_boards_prices():
+    assert lb.published_quotes([_held_row()]) == {"BNFPE": 920.0}
+    assert lb.open_legs([_held_row()])[0]["MTM ₹"] == 4284.0
+
+
+def test_yesterdays_price_does_not_override_a_live_quote():
+    assert lb.published_quotes([_held_row(note="as of 28 Dec 15:30")]) == {}
+
+
+def test_every_bot_has_a_page_in_the_menu():
+    source = (Path(lb.__file__).parent / "streamlit_dashboard.py").read_text()
+    assert set(lb.PAGES.values()) == {bot.key for bot in lb.ROSTER}
+    for label in lb.PAGES:
+        assert f'elif view == "{label}":' in source
+
+
+def test_overview_reads_the_fields_bb_mean_reversion_writes():
+    source = (Path(lb.__file__).parent / "streamlit_dashboard.py").read_text()
+    block = source.split('_add_open("BB Mean Rev"')[0][-700:]
+    assert 't.get("entry_opt"' in block and "entry_prem" not in block
+    assert '_add_open("BB Mean Rev", sym, "BUY PE"' in source
+
+
+def test_openalgo_realised_is_net_of_costs(tmp_path):
+    with closing(sqlite3.connect(tmp_path / "performance.db")) as con:
+        con.execute(
+            "CREATE TABLE trades (bot_name TEXT, exit_time TEXT, gross_pnl REAL, net_pnl REAL)"
+        )
+        con.execute(
+            "INSERT INTO trades VALUES ('nifty_gex_ict_v2_bot', '2026-12-29T09:51:00', 715, 522.81)"
+        )
+        con.execute(
+            "INSERT INTO trades VALUES ('nifty_gex_ict_v2_bot', '2026-12-28T15:14:00', 5850, 5696)"
+        )
+        con.commit()
+    (tmp_path / "nifty_gex_ict_v2_bot_status.json").write_text(
+        json.dumps(
+            {
+                "date": "2026-12-29",
+                "updated_at": NOW.isoformat(),
+                "books": [{"status": "DONE", "realised_today_rs": 715}],
+            }
+        )
+    )
+    rows, _ = lb.build_rows(tmp_path, tmp_path, NOW, bs.SANDBOX)
+    assert [r.realised for r in rows if r.key == "nifty_gex_ict_v2_bot"] == [522.81]
+
+
+def test_a_stop_level_already_in_the_text_is_not_repeated():
+    source = Path(lb.__file__).read_text()
+    assert 'level in lv["text"]' in source

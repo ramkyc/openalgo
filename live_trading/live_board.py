@@ -421,6 +421,21 @@ def _fill_straddle_entries(rows: list[Row], db: Path, now: datetime) -> None:
                     leg["entry"] = prices.get(leg["symbol"])
 
 
+def _net_today(db: Path, now: datetime) -> dict[str, float]:
+    """Each OpenAlgo bot's net P&L on trades closed today. The bots publish it before costs."""
+    if not db.exists():
+        return {}
+    query = (
+        "SELECT bot_name, SUM(COALESCE(net_pnl, gross_pnl)) FROM trades "
+        "WHERE substr(exit_time, 1, 10) = ? GROUP BY bot_name"
+    )
+    try:
+        with closing(sqlite3.connect(f"file:{db}?mode=ro", uri=True)) as con:
+            return dict(con.execute(query, (now.date().isoformat(),)))
+    except sqlite3.Error:
+        return {}
+
+
 def build_rows(
     csf_logs: Path,
     oa_logs: Path,
@@ -430,6 +445,7 @@ def build_rows(
 ) -> tuple[list[Row], list[str]]:
     open_rows, closed_rows, warnings = csf_snapshot.collect(csf_logs, now.date().isoformat())
     out: list[Row] = []
+    net_today = _net_today(oa_logs / "performance.db", now)
     for bot in ROSTER:
         folder = oa_logs if bot.openalgo else csf_logs
         try:
@@ -472,6 +488,8 @@ def build_rows(
                     if bot.openalgo
                     else Row(bot.name, bot.key, NOT_STARTED, "no status yet today", basic=True)
                 ]
+            if bot.openalgo and net_today.get(bot.key) is not None:
+                rows[0].realised = net_today[bot.key]
             if bot.key == "expiry_straddle_sell_paper":
                 _fill_straddle_entries(rows, csf_logs / f"{bot.key}.db", now)
         except Exception as e:  # noqa: BLE001 — one bad file must not hide the other bots
@@ -517,6 +535,86 @@ def by_account(rows: list[Row]) -> list[dict]:
         }
         for name, mine in accounts.items()
     ]
+
+
+# ── shared with the Overview and the bot pages ──────────────────────────────
+
+# dashboard menu label -> bot, for the Live Board lines shown on top of each bot's page
+PAGES = {
+    "🤖 Expiry Straddle Sell": "expiry_straddle_sell_paper",
+    "🤖 Straddle + Wing": "nifty_straddle_wing_paper",
+    "🤖 Open Strangle ±300": "nifty_open_strangle300_paper",
+    "🤖 Iron Fly Positional TP": "nifty_iron_fly_positional_tp",
+    "🤖 NIFTY BTST Option Buying": "nifty_btst_option_buying",
+    "🤖 BANKNIFTY BTST Breakout": "banknifty_btst_breakout",
+    "🤖 EMA Cross Sell": "ema_cross_sell_paper",
+    "🤖 Time-Value Seller": "time_value_sell_paper",
+    "🤖 Open Estimate": "open_estimate_paper",
+    "🤖 NIFTY Range Lock": "nifty_range_lock",
+    "🤖 NIFTY MACD Map": "nifty_macd_map_bot",
+    "📅 BANKNIFTY Iron Fly Monthly": "banknifty_iron_fly_monthly_bot",
+    "📅 BNF Trend Pullback Positional": "banknifty_trend_pullback_positional_bot",
+    "🤖 BB Mean Reversion": "bb_mean_reversion_bot",
+    "🤖 MA Cross Seller": "nifty_ma_cross_seller_bot",
+    "🤖 GEX ICT V2": "nifty_gex_ict_v2_bot",
+}
+
+
+def current_rows(csf_logs: Path, oa_logs: Path, now: datetime) -> tuple[list[Row], list[str]]:
+    """The board's lines as of now. Every page takes its live figures from here."""
+    try:
+        switches = read_switches(csf_logs.parent / "shared" / "trade_mode.py")
+    except Exception as e:  # noqa: BLE001
+        switches = {}
+        st.warning(f"Paper/Live switch could not be read: {e}")
+    return build_rows(
+        csf_logs,
+        oa_logs,
+        now,
+        read_openalgo_mode(oa_logs.parents[1] / "db" / "openalgo.db"),
+        switches,
+    )
+
+
+def published_quotes(rows: list[Row]) -> dict[str, float]:
+    """Each held symbol's price as its bot last saw it today."""
+    return {
+        leg["symbol"]: leg["ltp"]
+        for row in rows
+        if not row.note.startswith("as of")
+        for position in row.positions
+        for leg in position["legs"]
+        if leg.get("ltp")
+    }
+
+
+def open_legs(rows: list[Row]) -> list[dict]:
+    """One table line per held leg, with the board's prices."""
+    return [
+        {
+            "Bot": row.name,
+            "Mode": row.mode,
+            "Symbol": leg["symbol"],
+            "Side": leg["side"],
+            "Qty": leg["qty"],
+            "Entry ₹": leg["entry"],
+            "LTP ₹": leg["ltp"],
+            "MTM ₹": bs.mtm([leg]),
+        }
+        for row in rows
+        for position in row.positions
+        for leg in position["legs"]
+    ]
+
+
+def draw_bot(csf_logs: Path, oa_logs: Path, key: str) -> None:
+    """A bot's own Live Board lines, opened out, for the top of its page."""
+    now = datetime.now()
+    rows, _ = current_rows(csf_logs, oa_logs, now)
+    for row in (r for r in rows if r.key == key):
+        st.markdown(title(row))
+        _details(row)
+    st.caption(f"Same figures as the 🚦 Live Board · {now:%H:%M:%S} · refreshes every 10 s")
 
 
 # ── rendering ────────────────────────────────────────────────────────────────
@@ -575,8 +673,11 @@ def _panel(ident: str, line: str) -> bool:
 
 
 def _draw(row: Row) -> None:
-    if not _panel(f"{row.key}|{row.mode}|{row.account_id}", title(row)):
-        return
+    if _panel(f"{row.key}|{row.mode}|{row.account_id}", title(row)):
+        _details(row)
+
+
+def _details(row: Row) -> None:
     with st.container(border=True):
         if row.note:
             st.caption(row.note)
@@ -588,7 +689,8 @@ def _draw(row: Row) -> None:
             for key, label in (("sl", "SL"), ("tp", "TP")):
                 lv = p.get(key)
                 if lv:
-                    nums = "" if lv.get("level") is None else f" at {lv['level']:,.2f}"
+                    level = None if lv.get("level") is None else f"{lv['level']:,.2f}"
+                    nums = "" if level is None or level in lv["text"] else f" at {level}"
                     nums += "" if lv.get("now") is None else f", now {lv['now']:,.2f}"
                     parts.append(f"{label}: {lv['text']}{nums}")
                 elif not row.basic:
@@ -704,18 +806,7 @@ def render(csf_logs: Path, oa_logs: Path) -> None:
     @st.fragment(run_every=10)
     def board() -> None:
         now = datetime.now()
-        try:
-            switches = read_switches(csf_logs.parent / "shared" / "trade_mode.py")
-        except Exception as e:  # noqa: BLE001
-            switches = {}
-            st.warning(f"Paper/Live switch could not be read: {e}")
-        rows, warnings = build_rows(
-            csf_logs,
-            oa_logs,
-            now,
-            read_openalgo_mode(oa_logs.parents[1] / "db" / "openalgo.db"),
-            switches,
-        )
+        rows, warnings = current_rows(csf_logs, oa_logs, now)
         sums = totals(rows)
         # A table, not metric tiles: tiles cut rupee figures off in a narrow window.
         lines = [
