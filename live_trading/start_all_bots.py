@@ -110,6 +110,7 @@ import logging
 import json
 from pathlib import Path
 import asyncio
+import requests
 import websockets
 from datetime import datetime, time as dt_time, timedelta
 from dotenv import load_dotenv
@@ -120,6 +121,7 @@ sys.path.insert(0, str(Path(__file__).parent.parent))
 load_dotenv()
 
 from live_trading.api_utils import (
+    HOST,
     is_market_holiday,
     is_nse_fo_trading_day_via_fyers,
     read_broker_token,
@@ -1007,6 +1009,7 @@ BOTS = [
 _EARLIEST_TRY   = dt_time(7, 0)    # sanity floor — don't even probe before this (stray overnight reboot)
 _FALLBACK_START = dt_time(8, 50)   # start ceiling when token freshness can't be determined
 _TOKEN_ALERT    = dt_time(8, 57)   # alert once if still no fresh token by now
+_FNO_OPEN       = dt_time(9, 15)   # no F&O ticks before this, so their absence proves nothing
 _SESSION_END    = dt_time(15, 40)  # stops bots and exits at 15:40 (NSE CAS close)
 
 
@@ -1459,6 +1462,15 @@ class BotLauncher:
                 # Fyers check not configured — fall back to OpenAlgo holiday API
                 if self.api_key and is_market_holiday(self.api_key, now):
                     return False, f"Market Holiday Today ({now.strftime('%Y-%m-%d')})"
+            elif current_time < _FNO_OPEN:
+                # Before the open Fyers can report "no session today" on a normal
+                # day, and there are no live ticks to check it against (on
+                # 2026-12-30 that stopped and restarted the bots three times).
+                # Trust the holiday calendar until the open.
+                if self._calendar_says_closed(now):
+                    return False, f"Market Holiday Today ({now.strftime('%Y-%m-%d')})"
+                self._session_confirmed_on = now.date()
+                return True, "Trading Session Active (pre-open, per holiday calendar)"
             else:
                 # 6. Fyers API says holiday — verify with Market Pulse before trusting it.
                 #    A false-holiday from a transient API error should not cost us the
@@ -1474,6 +1486,27 @@ class BotLauncher:
 
         self._session_confirmed_on = now.date()
         return True, "Trading Session Active"
+
+    def _calendar_says_closed(self, now: datetime) -> bool:
+        """True only if the OpenAlgo calendar lists no NSE/NFO session for the date.
+
+        A failed lookup returns False: idle bots before the open cost nothing,
+        and the tick check still applies from _FNO_OPEN.
+        """
+        try:
+            response = requests.post(
+                f"{HOST}/api/v1/market/timings",
+                json={"apikey": self.api_key, "date": now.strftime("%Y-%m-%d")},
+                timeout=5,
+            )
+            body = response.json()
+            if response.status_code != 200 or body.get("status") != "success":
+                logger.warning(f"Holiday calendar lookup failed: {body}")
+                return False
+            return not any(t.get("exchange") in ("NSE", "NFO") for t in body["data"])
+        except Exception as e:
+            logger.warning(f"Holiday calendar lookup failed: {e}")
+            return False
 
     def _pulse_override_cached(self) -> bool:
         """
