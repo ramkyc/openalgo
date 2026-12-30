@@ -260,6 +260,8 @@ SOURCES = [
                                                   _live_copy(r, n, "ema_cross_sell_paper"))),
     ("VWAP RSI Div Sell", False, lambda r, n: _sold_trades(r, n, "vwap_rsi_div_sell_paper")),
     ("Time-Value Seller", False, _time_value),
+    ("Open Estimate Sell", False, lambda r, n: _trade_table(
+        r, n, "open_estimate_sell_paper", where_open="status='OPEN'", fixed_side="SELL", **_TRADES)),
     ("Iron Fly Positional TP", True, _iron_fly),
     ("NIFTY BTST Option Buying", True, lambda r, n: _trade_table(
         r, n, "nifty_btst_option_buying", where_open="status<>'CLOSED'", fixed_side="BUY", **_TRADES)),

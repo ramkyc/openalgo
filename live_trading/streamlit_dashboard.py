@@ -3096,6 +3096,10 @@ _CSF_FLEET = [
      "SELECT COUNT(DISTINCT date) n, MIN(date) d0 FROM orders",
      "SELECT COUNT(*) n, SUM(lim_net) net FROM marks WHERE lim_net IS NOT NULL",
      "shadow limit orders · lim_net basis"),
+    ("Open Estimate Sell", "open_estimate_sell_paper", "NIFTY/BN/SENSEX",
+     "SELECT COUNT(*) n, MIN(date) d0 FROM days WHERE status IN ('TRADED','NO_SIGNAL')",
+     "SELECT COUNT(*) n, SUM(net_pnl) net FROM trades WHERE status='CLOSED'",
+     "sells legs at/above the estimate · 1 lot · ₹10L cap · 40-session test"),
     ("Open Pair (cs_fyers)", "sensex_bnf_open_pair_live", "SENSEX/BANKNIFTY",
      "SELECT COUNT(DISTINCT trade_date) n, MIN(trade_date) d0 FROM sessions WHERE status IN ('CLOSED','ABORTED','OPEN')",
      "SELECT COUNT(*) n, SUM(net_pnl) net FROM sessions WHERE status='CLOSED'",
@@ -14344,6 +14348,160 @@ and sells the bot's own legs. Capital: ₹2 lakh per lot (backtest drawdown ₹1
             render_bot_log_tab(SPIKE_FADE_LOGS / f"{BOT}.log")
 
 
+def render_open_estimate_sell_panel(ltps: dict):
+    """cs_fyers paper: sell the ATM legs that open at or above the Open Estimate; 40-session pre-registered test."""
+    import pandas as _pd
+    BOT = "open_estimate_sell_paper"
+    STUDY = Path("/Users/ramakrishna/Developer/research/studies/open_estimate_sell_rich")
+    CAPITAL = 1_000_000
+    st.markdown("## 🤖 Open Estimate Sell (paper)")
+    st.caption("NIFTY / BANKNIFTY / SENSEX ATM CE + PE · at 09:15:01 sells each leg whose bid is at or above its Open "
+               "Estimate · 1 lot · total margin capped at ₹10L · bought back 15:15 · no stop · PAPER ONLY · "
+               "40 sessions from 2026-12-31 (review about 2027-02-25)")
+    state = _load(SPIKE_FADE_LOGS / f"{BOT}_state.json") or {}
+    gate = state.get("gate") or {}
+    tab_today, tab_strat, tab_stats, tab_research, tab_logs = st.tabs(
+        ["📊 Today", "🗺️ Strategy", "📒 Journal & stats", "📖 Research Findings", "📜 Logs"], on_change="rerun")
+
+    def _rows(sql: str, params: tuple = ()) -> "_pd.DataFrame":
+        return _pd.DataFrame(_paper_db(BOT, sql, params))
+
+    if tab_today.open:
+        with tab_today:
+            today = datetime.now().date().isoformat()
+            current = state.get("date") == today
+            age = None
+            try:
+                age = (datetime.now() - datetime.fromisoformat(state.get("heartbeat_at", ""))).total_seconds()
+            except Exception:
+                pass
+            c = st.columns(4)
+            c[0].metric("Phase", state.get("phase", "?") if current else "idle")
+            c[1].metric("Last run", state.get("date", "—"))
+            c[2].metric("Heartbeat", f"{int(age)}s ago" if age is not None else "—")
+            c[3].metric("Sessions", f"{gate.get('sessions', 0)} / {gate.get('target', 40)}")
+            st.progress(min(gate.get("sessions", 0) / 40, 1.0), text=f"Test verdict: {gate.get('verdict', 'not started')}")
+            if age is not None and age > 300 and current and state.get("phase") == "RUNNING":
+                st.error("Heartbeat is stale while phase=RUNNING — check the bot process.")
+            if (SPIKE_FADE_LOGS / f"{BOT}.KILL").exists():
+                st.warning(f"KILL file present (logs/{BOT}.KILL) — no new entries; open legs are bought back.")
+            day = (state.get("day") or {}) if current else {}
+            if day.get("status") in ("SKIPPED", "MISSED"):
+                st.info(f"{day['status'].title()}: {day.get('reason')}")
+            legs = (state.get("legs") or []) if current else []
+            if legs:
+                sold = [x for x in legs if x["table"] == "trades"]
+                m = st.columns(5)
+                m[0].metric("Legs sold", f"{len(sold)} of {len(legs)}")
+                m[1].metric("Premium sold ₹", f"{day.get('premium_sold_rs') or 0:,.0f}")
+                m[2].metric("Margin ₹", f"{day['margin_rs']:,.0f}" if day.get("margin_rs") else "—",
+                            help=f"Fyers basket margin of the sold legs; cap ₹{CAPITAL:,.0f}")
+                m[3].metric("Open MTM ₹ (gross)", _fmt_pnl(state.get("open_mtm_rs")))
+                m[4].metric("Realised net ₹", _fmt_pnl(state.get("realised_rs")))
+                view = _pd.DataFrame([{
+                    "Index": x["inst"], "Strike": int(x["strike"]), "Type": x["ot"], "Expiry": x["expiry"],
+                    "Estimate": x["estimate"], "Bid at 09:15": x["entry_bid"], "Bid vs est %": x["edge_pct"],
+                    "Action": "SOLD" if x["table"] == "trades" else
+                              ("skipped: capital" if x["why"] == "CAPITAL" else "not sold (below estimate)"),
+                    "Qty": int(x["qty"]), "Last ask": x.get("last_ask"), "Exit": x.get("exit_price"),
+                    "Exit reason": x.get("exit_reason"),
+                    "P&L ₹": x.get("net_pnl") if x.get("exit_price") else
+                             round((x["entry_price"] - (x.get("last_ask") or x["entry_price"])) * x["qty"], 2),
+                } for x in legs])
+                st.markdown("**Sold legs** (open P&L is gross, closed P&L is after costs)")
+                st.dataframe(view[view["Action"] == "SOLD"], hide_index=True, width="stretch")
+                st.markdown("**Not sold** (control group, P&L is what selling them would have made)")
+                st.dataframe(view[view["Action"] != "SOLD"], hide_index=True, width="stretch")
+            else:
+                st.caption("No legs judged today. Entry is at 09:15:01 on trading days.")
+            ev = _rows("SELECT ts, kind, msg FROM events ORDER BY ts DESC LIMIT 15")
+            if not ev.empty:
+                st.markdown("**Recent events**")
+                st.dataframe(ev, hide_index=True, width="stretch")
+    if tab_strat.open:
+        with tab_strat:
+            st.markdown("""
+**Idea.** The Open Estimate says what each at-the-money option should be worth at the open. When the market's opening bid
+is at or above that value the leg looks expensive: sell it and buy it back before the close.
+
+| Step | Rule |
+|---|---|
+| Estimate | `preopen_rfwd` case, central cell (estimated open spot, no IV shift) |
+| Legs | NIFTY weekly, BANKNIFTY monthly, SENSEX weekly: ATM CE and PE at the estimate's strike (6 legs) |
+| Judge | once per leg on the first valid bid/ask from 09:15:01; a leg with no quote by 09:15:59 is left out |
+| Sell | if bid ≥ estimate (rounded to 0.05): sell 1 lot at the bid. No resting orders, no late entry |
+| Capital | basket margin of the sold legs ≤ ₹10,00,000; otherwise the smallest bid/estimate leg is dropped |
+| Exit | 15:15 at the ask. No stop, no target |
+| Test | first 40 sessions from 2026-12-31 (a day with no qualifying leg counts) |
+
+**Pass needs all four**, on the sold legs after costs: net profit · profit without the best 3 days · profit with 1% of premium
+worse on entry and exit · net as % of premium sold better than selling all six legs.
+
+`logs/open_estimate_sell_paper.KILL` blocks entry and buys back open legs. These are naked short options with no stop.
+""")
+    if tab_stats.open:
+        with tab_stats:
+            sold = _rows("SELECT * FROM trades WHERE status='CLOSED'")
+            unsold = _rows("SELECT * FROM shadow WHERE status='CLOSED'")
+            st.markdown("**Pre-registered pass conditions**")
+            if gate.get("checks"):
+                st.dataframe(_pd.DataFrame([{"Condition": x["name"], "Value": x["value"],
+                                             "Met": "—" if x["ok"] is None else "✅" if x["ok"] else "❌"}
+                                            for x in gate["checks"]]), hide_index=True, width="stretch")
+                st.caption(f"Session {gate.get('sessions', 0)} of {gate.get('target', 40)} · verdict "
+                           f"{gate.get('verdict')} · max drawdown {_fmt_pnl(gate.get('max_drawdown_rs'))} · "
+                           f"worst day {_fmt_pnl(gate.get('worst_day_rs'))}. Conditions are judged only at session 40.")
+            else:
+                st.caption("Not evaluated yet.")
+            if sold.empty:
+                st.info("No closed trades yet.")
+            else:
+                from live_trading.shared.hurdle import hurdle_line
+                st.caption(hurdle_line(float(sold["net_pnl"].sum()), CAPITAL, str(sold["date"].min()), date.today())
+                           + " Capital assumed: ₹10L (the cap).")
+                d = sold.copy()
+                d["edge_bucket"] = _pd.cut(d["edge_pct"], [-1, 2, 5, 10, 20, 1e9],
+                                           labels=["0-2%", "2-5%", "5-10%", "10-20%", ">20%"]).astype(str)
+                d["gap_bucket"] = _pd.cut(d["gap_pct"].astype(float), [-1e9, -0.3, -0.1, 0.1, 0.3, 1e9],
+                                          labels=["< -0.3%", "-0.3 to -0.1", "±0.1%", "0.1 to 0.3", "> 0.3%"]).astype(str)
+                d["vix_bucket"] = _pd.cut(d["vix"].astype(float), [0, 13, 16, 20, 100],
+                                          labels=["<13", "13-16", "16-20", ">20"]).astype(str)
+                _journal_view(d, BOT, net="net_pnl", gross="gross_pnl",
+                              groups=[("inst", "By index"), ("ot", "CE / PE"), ("edge_bucket", "Bid above estimate by"),
+                                      ("gap_bucket", "Spot vs estimated open"), ("dte", "By days to expiry"),
+                                      ("vix_bucket", "By VIX"), ("exit_reason", "By exit reason")],
+                              log_cols=["date", "inst", "symbol", "strike", "ot", "expiry", "side", "lots", "qty",
+                                        "entry_ts", "entry_price", "signal_price", "estimate", "edge_pct", "exit_ts",
+                                        "exit_price", "exit_reason", "gross_pnl", "costs", "net_pnl", "dte", "vix",
+                                        "spot_entry", "est_spot", "mae_rs", "mfe_rs"])
+                st.markdown("**Would an earlier exit have been better?** (net ₹, using each trade's 15:15 costs)")
+                st.dataframe(_pd.DataFrame(
+                    [{"Exit": f"{m[:2]}:{m[2:]}", "Legs": int(d[f"px_{m}"].notna().sum()),
+                      "Net ₹": round((((d["entry_price"] - d[f"px_{m}"].astype(float)) * d["qty"]) - d["costs"]).sum())}
+                     for m in ("0920", "0930", "1000", "1030")]
+                    + [{"Exit": "15:15 (actual)", "Legs": len(d), "Net ₹": round(d["net_pnl"].sum())}]),
+                    hide_index=True, width="stretch")
+            if not sold.empty or not unsold.empty:
+                st.markdown("**Sold legs against the legs left alone**")
+                groups = [("sold", sold), ("not sold", unsold)]
+                st.dataframe(_pd.DataFrame([{
+                    "Group": name, "Legs": len(x), "Net ₹": round(x["net_pnl"].sum()),
+                    "Net % of premium": round(100 * x["net_pnl"].sum() / (x["entry_price"] * x["qty"]).sum(), 2),
+                } for name, x in groups if not x.empty]), hide_index=True, width="stretch")
+            days = _rows("SELECT * FROM days ORDER BY date DESC")
+            if not days.empty:
+                st.markdown("**Days**")
+                st.dataframe(days, hide_index=True, width="stretch")
+    if tab_research.open:
+        with tab_research:
+            render_research_findings_tab(str(STUDY / "FINDINGS.md"))
+            st.markdown("---")
+            render_research_findings_tab(str(STUDY / "PREREG.md"))
+    if tab_logs.open:
+        with tab_logs:
+            render_bot_log_tab(SPIKE_FADE_LOGS / f"{BOT}.log")
+
+
 def render_time_value_sell_panel(ltps: dict):
     """cs_fyers paper: sell time value across NIFTY ATM ±5 strikes."""
     import pandas as _pd
@@ -15807,7 +15965,7 @@ def main():
         "🤖 NIFTY ATM Straddle Scalp", "🤖 ATM POC Reversion",
         "🤖 Straddle Spike-Fade", "🤖 Structure Sell", "🤖 FVG Reversal", "🤖 EMA Cross Sell",
         "🤖 VWAP RSI Div Sell", "🤖 Straddle Scalp (cs_fyers)", "🤖 Time-Value Seller",
-        "🤖 Nifty ICT FVG Sweep", "🤖 NIFTY Range Lock", "🤖 Expiry Straddle Sell", "🤖 Open Strangle ±300", "🤖 Open Estimate", "🤖 Open Pair (cs_fyers)", "🤖 BANKNIFTY BB (crk)",
+        "🤖 Nifty ICT FVG Sweep", "🤖 NIFTY Range Lock", "🤖 Expiry Straddle Sell", "🤖 Open Strangle ±300", "🤖 Open Estimate", "🤖 Open Estimate Sell", "🤖 Open Pair (cs_fyers)", "🤖 BANKNIFTY BB (crk)",
         "🤖 NIFTY Expiry Hourly Straddle",
     ]
     # _GRP_OPT = DAY TRADING bots only (flat by EOD). Positional bots (held
@@ -16114,6 +16272,8 @@ def main():
     elif view == "🤖 BN ATM Carry Sell":
         render_banknifty_atm_carry_sell_panel(ltps)
 
+    elif view == "🤖 Open Estimate Sell":
+        render_open_estimate_sell_panel(ltps)
     elif view == "🤖 Open Estimate":
         render_open_estimate_panel(ltps)
 
