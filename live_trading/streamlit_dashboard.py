@@ -1095,7 +1095,7 @@ def _collect_all_open_symbols() -> dict:
 
     # ── Options bots ─────────────────────────────────────────────────────────
     for key in ("NIFTY_BB_OB", "NIFTY_TS", "SENSEX_TS"):
-        state = _load(STATE_FILES[key])
+        state = _active_state(key)
         if not state:
             continue
         if key == "NIFTY_BB_OB":
@@ -1107,12 +1107,12 @@ def _collect_all_open_symbols() -> dict:
                 if leg_dict and isinstance(leg_dict, dict):
                     _add_opt(leg_dict.get("symbol", ""))
 
-    ce_state = _load(STATE_FILES["NIFTY_BB_CE"]) or {}
+    ce_state = _active_state("NIFTY_BB_CE") or {}
     if ce_state.get("active_trade"):
         _add_opt(ce_state["active_trade"].get("symbol", ""))
 
     # HTF PO3 bot — two independent state machines keyed by index symbol
-    po3_state = _load(STATE_FILES["HTF_PO3"])
+    po3_state = _active_state("HTF_PO3")
     if po3_state:
         for sym_key in ("NIFTY", "BANKNIFTY"):
             instrument = po3_state.get(sym_key, {})
@@ -1122,14 +1122,14 @@ def _collect_all_open_symbols() -> dict:
                     _add_opt(active.get("symbol", ""))
 
     # BNF BB Opening Candle bot — three simultaneous legs (BNF CE, BNF PE, SENSEX PE)
-    bnf_oc_state = _load(STATE_FILES["BNF_BB_OC"])
+    bnf_oc_state = _active_state("BNF_BB_OC")
     if bnf_oc_state:
         for leg_data in bnf_oc_state.get("legs", {}).values():
             if isinstance(leg_data, dict) and leg_data.get("status") == "ACTIVE":
                 _add_opt(leg_data.get("symbol", ""))
 
     # BB Mean Reversion bot
-    bbmr_state = _load(STATE_FILES["BB_MEAN_REV"])
+    bbmr_state = _active_state("BB_MEAN_REV")
     if bbmr_state:
         t = bbmr_state.get("active_trade")
         if t and isinstance(t, dict):
@@ -1138,14 +1138,14 @@ def _collect_all_open_symbols() -> dict:
     # HA Options bot — RETIRED 2026-07-10, failed Stage 11 paper-trading gate
 
     # NTS + OBI Gate bot — single option leg (ATM CE)
-    nts_obi_state = _load(STATE_FILES["NTS_OBI"])
+    nts_obi_state = _active_state("NTS_OBI")
     if nts_obi_state:
         trade = nts_obi_state.get("active_trade")
         if trade and isinstance(trade, dict):
             _add_opt(trade.get("symbol", ""))
 
     # NIFTY EMA Spread — long + short legs (2-leg debit spread)
-    nifty_ema_spread_state = _load(STATE_FILES["NIFTY_EMA_SPREAD"])
+    nifty_ema_spread_state = _active_state("NIFTY_EMA_SPREAD")
     if nifty_ema_spread_state:
         pos = nifty_ema_spread_state.get("position")
         if pos and isinstance(pos, dict):
@@ -1153,7 +1153,7 @@ def _collect_all_open_symbols() -> dict:
             _add_opt(pos.get("short_sym", ""))
 
     # BANKNIFTY EMA Spread — long + short legs
-    bnf_ema_spread_state = _load(STATE_FILES["BANKNIFTY_EMA_SPREAD"])
+    bnf_ema_spread_state = _active_state("BANKNIFTY_EMA_SPREAD")
     if bnf_ema_spread_state:
         pos = bnf_ema_spread_state.get("position")
         if pos and isinstance(pos, dict):
@@ -1161,7 +1161,7 @@ def _collect_all_open_symbols() -> dict:
             _add_opt(pos.get("short_sym", ""))
 
     # SENSEX EMA Spread — long + short legs
-    sensex_ema_spread_state = _load(STATE_FILES["SENSEX_EMA_SPREAD"])
+    sensex_ema_spread_state = _active_state("SENSEX_EMA_SPREAD")
     if sensex_ema_spread_state:
         pos = sensex_ema_spread_state.get("position")
         if pos and isinstance(pos, dict):
@@ -1169,7 +1169,7 @@ def _collect_all_open_symbols() -> dict:
             _add_opt(pos.get("short_sym", ""))
 
     # NIFTY MACD Map bot — independent PE and CE legs
-    macd_map_state = _load(STATE_FILES["NIFTY_MACD_MAP"])
+    macd_map_state = _active_state("NIFTY_MACD_MAP")
     if macd_map_state:
         for leg_key in ("active_pe", "active_ce"):
             t = macd_map_state.get(leg_key)
@@ -1177,7 +1177,7 @@ def _collect_all_open_symbols() -> dict:
                 _add_opt(t.get("symbol", ""))
 
     # MACD M2 Sell Options bot — multi-instrument, keyed by instrument name
-    macd_m2_state = _load(STATE_FILES.get("MACD_M2_SELL"))
+    macd_m2_state = _active_state("MACD_M2_SELL")
     if macd_m2_state:
         for pos in macd_m2_state.get("positions", {}).values():
             if isinstance(pos, dict):
@@ -1193,14 +1193,14 @@ def _collect_all_open_symbols() -> dict:
     # equity_obi_state removed — RETIRED 2026-06-19
 
     # VP Swing Screener (60-min) — equity long positions on NSE
-    vp_swing_state = _load(STATE_FILES.get("VP_SWING_SCREENER"))
+    vp_swing_state = _active_state("VP_SWING_SCREENER")
     if vp_swing_state:
         for pos in vp_swing_state.get("open_positions", []):
             if isinstance(pos, dict):
                 _add_eq(pos.get("symbol", ""))
 
     # VP Swing Screener (Daily) — equity long positions on NSE
-    vp_swing_daily_state = _load(STATE_FILES.get("VP_SWING_SCREENER_DAILY"))
+    vp_swing_daily_state = _active_state("VP_SWING_SCREENER_DAILY")
     if vp_swing_daily_state:
         for pos in vp_swing_daily_state.get("open_positions", []):
             if isinstance(pos, dict):
@@ -1221,7 +1221,7 @@ def _collect_all_open_symbols() -> dict:
         _add_eq(pos.get("symbol", ""))
 
     # ── NIFTY Iron Fly Weekly — 4 NRML legs (SELL CE, SELL PE, BUY CE, BUY PE) ─
-    iron_fly_state = _load(STATE_FILES["IRON_FLY_WEEKLY"])
+    iron_fly_state = _active_state("IRON_FLY_WEEKLY")
     if iron_fly_state and not iron_fly_state.get("closed", True):
         legs = iron_fly_state.get("legs", {})
         for leg_key in ("sell_ce", "sell_pe", "buy_ce", "buy_pe"):
@@ -1229,7 +1229,7 @@ def _collect_all_open_symbols() -> dict:
             _add_opt(leg.get("symbol", ""))
 
     # ── SENSEX Iron Fly Weekly — 4 NRML legs (BFO; _add_opt routes SENSEX* → BFO) ─
-    sensex_if_state = _load(STATE_FILES["SENSEX_IRON_FLY_WEEKLY"])
+    sensex_if_state = _active_state("SENSEX_IRON_FLY_WEEKLY")
     if sensex_if_state and not sensex_if_state.get("closed", True):
         legs = sensex_if_state.get("legs", {})
         for leg_key in ("sell_ce", "sell_pe", "buy_ce", "buy_pe"):
@@ -1237,7 +1237,7 @@ def _collect_all_open_symbols() -> dict:
             _add_opt(leg.get("symbol", ""))
 
     # ── BANKNIFTY Iron Fly Monthly — 4 NRML legs ──────────────────────────────
-    bnf_if_state = _load(STATE_FILES["BNF_IRON_FLY_MONTHLY"])
+    bnf_if_state = _active_state("BNF_IRON_FLY_MONTHLY")
     if bnf_if_state and not bnf_if_state.get("closed", True):
         legs = bnf_if_state.get("legs", {})
         for leg_key in ("sell_ce", "sell_pe", "buy_ce", "buy_pe"):
@@ -1245,7 +1245,7 @@ def _collect_all_open_symbols() -> dict:
             _add_opt(leg.get("symbol", ""))
 
     # ── NIFTY ATM Straddle Scalp — 2 MIS legs (SELL CE, SELL PE) ──────────────
-    straddle_state = _load(STATE_FILES["NIFTY_ATM_STRADDLE"])
+    straddle_state = _active_state("NIFTY_ATM_STRADDLE")
     if (straddle_state and not straddle_state.get("closed", True)
             and straddle_state.get("trade_date") == datetime.now().date().isoformat()):
         legs = straddle_state.get("legs", {})
@@ -1254,7 +1254,7 @@ def _collect_all_open_symbols() -> dict:
             _add_opt(leg.get("symbol", ""))
 
     # ── Flat Blue Line Monthly — 6 NRML legs per instrument (NIFTY + BANKNIFTY) ─
-    fbl_state = _load(STATE_FILES["FLAT_BLUE_LINE_MONTHLY"])
+    fbl_state = _active_state("FLAT_BLUE_LINE_MONTHLY")
     if fbl_state:
         for inst in ("NIFTY", "BANKNIFTY"):
             inst_state = fbl_state.get(inst, {})
@@ -1265,21 +1265,21 @@ def _collect_all_open_symbols() -> dict:
                     _add_opt(leg.get("symbol", ""))
 
     # ── NIFTY MA Cross Seller — 1 NRML leg (overnight ATM CE or PE) ───────────
-    ma_cross_state = _load(STATE_FILES.get("NIFTY_MA_CROSS_SELLER"))
+    ma_cross_state = _active_state("NIFTY_MA_CROSS_SELLER")
     if ma_cross_state:
         t = ma_cross_state.get("active_trade")
         if t and isinstance(t, dict):
             _add_opt(t.get("symbol", ""))
 
     # ── NIFTY GEX ICT V2 — 1 MIS leg (breakout ATM CE or PE) ──────────────────
-    gex_ict_v2_state = _load(STATE_FILES["NIFTY_GEX_ICT_V2"])
+    gex_ict_v2_state = _active_state("NIFTY_GEX_ICT_V2")
     if gex_ict_v2_state:
         t = gex_ict_v2_state.get("active_trade")
         if t and isinstance(t, dict):
             _add_opt(t.get("symbol", ""))
 
     # ── BANKNIFTY Trend Pullback Positional — 1 NRML leg (SELL ATM CE/PE) ─────
-    bnf_tpp_state = _load(STATE_FILES["BANKNIFTY_TREND_PULLBACK_POSITIONAL"])
+    bnf_tpp_state = _active_state("BANKNIFTY_TREND_PULLBACK_POSITIONAL")
     if bnf_tpp_state:
         pos = bnf_tpp_state.get("position")
         if pos and isinstance(pos, dict):
