@@ -85,6 +85,7 @@ ROSTER = [
     Bot("time_value_sell_paper", "Time-Value Seller", csf=("Time-Value Seller",)),
     Bot("open_estimate_paper", "Open Estimate (measurement)"),
     Bot("open_estimate_sell_paper", "Open Estimate Sell", csf=("Open Estimate Sell",)),
+    Bot("second_swing_sell_paper", "Second Swing Sell", csf=("Second Swing Sell",)),
     Bot("nifty_range_lock", "Range Lock", csf=("NIFTY Range Lock",)),
     Bot("nifty_macd_map_bot", "NIFTY MACD Map", openalgo=True, state="nifty_macd_map"),
     Bot(
@@ -553,6 +554,7 @@ PAGES = {
     "🤖 Time-Value Seller": "time_value_sell_paper",
     "🤖 Open Estimate": "open_estimate_paper",
     "🤖 Open Estimate Sell": "open_estimate_sell_paper",
+    "🤖 Second Swing Sell": "second_swing_sell_paper",
     "🤖 NIFTY Range Lock": "nifty_range_lock",
     "🤖 NIFTY MACD Map": "nifty_macd_map_bot",
     "📅 BANKNIFTY Iron Fly Monthly": "banknifty_iron_fly_monthly_bot",

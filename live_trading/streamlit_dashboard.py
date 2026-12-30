@@ -3100,6 +3100,10 @@ _CSF_FLEET = [
      "SELECT COUNT(*) n, MIN(date) d0 FROM days WHERE status IN ('TRADED','NO_SIGNAL')",
      "SELECT COUNT(*) n, SUM(net_pnl) net FROM trades WHERE status='CLOSED'",
      "sells legs at/above the estimate · 1 lot · ₹10L cap · 40-session test"),
+    ("Second Swing Sell", "second_swing_sell_paper", "NIFTY",
+     "SELECT COUNT(*) n, MIN(date) d0 FROM days WHERE status='RAN'",
+     "SELECT COUNT(*) n, SUM(net_pnl) net FROM trades WHERE status='CLOSED'",
+     "1m second lower high / higher low · sells ATM · 10 lots · judged 1 Jan to 26 Feb 2027"),
     ("Open Pair (cs_fyers)", "sensex_bnf_open_pair_live", "SENSEX/BANKNIFTY",
      "SELECT COUNT(DISTINCT trade_date) n, MIN(trade_date) d0 FROM sessions WHERE status IN ('CLOSED','ABORTED','OPEN')",
      "SELECT COUNT(*) n, SUM(net_pnl) net FROM sessions WHERE status='CLOSED'",
@@ -14348,6 +14352,131 @@ and sells the bot's own legs. Capital: ₹2 lakh per lot (backtest drawdown ₹1
             render_bot_log_tab(SPIKE_FADE_LOGS / f"{BOT}.log")
 
 
+def render_second_swing_sell_panel(ltps: dict):
+    """cs_fyers paper: sell the NIFTY ATM option on the second lower high / higher low; forward test of a study."""
+    import pandas as _pd
+    BOT = "second_swing_sell_paper"
+    STUDY = Path("/Users/ramakrishna/Developer/research/studies/price_action_lh_hl")
+    st.markdown("## 🤖 Second Swing Sell (paper)")
+    st.caption("NIFTY 1-minute · second lower high sells the ATM CE, second higher low sells the ATM PE · stop at the "
+               "first swing · target 9R · square off 15:15 · 10 lots · PAPER ONLY · judged 1 Jan to 26 Feb 2027")
+    state = _load(SPIKE_FADE_LOGS / f"{BOT}_state.json") or {}
+    gate = state.get("gate") or {}
+    tab_today, tab_strat, tab_stats, tab_research, tab_logs = st.tabs(
+        ["📊 Today", "🗺️ Strategy", "📒 Journal & stats", "📖 Research Findings", "📜 Logs"], on_change="rerun")
+
+    def _rows(sql: str, params: tuple = ()) -> "_pd.DataFrame":
+        return _pd.DataFrame(_paper_db(BOT, sql, params))
+
+    if tab_today.open:
+        with tab_today:
+            today = datetime.now().date().isoformat()
+            current = state.get("date") == today
+            age = None
+            try:
+                age = (datetime.now() - datetime.fromisoformat(state.get("heartbeat_at", ""))).total_seconds()
+            except Exception:
+                pass
+            c = st.columns(4)
+            c[0].metric("Phase", state.get("phase", "?") if current else "idle")
+            c[1].metric("Last run", state.get("date", "—"))
+            c[2].metric("Heartbeat", f"{int(age)}s ago" if age is not None else "—")
+            c[3].metric("Test", gate.get("verdict", "not started"))
+            if age is not None and age > 300 and current and state.get("phase") == "RUNNING":
+                st.error("Heartbeat is stale while phase=RUNNING — check the bot process.")
+            if (SPIKE_FADE_LOGS / f"{BOT}.KILL").exists():
+                st.warning(f"KILL file present (logs/{BOT}.KILL) — no new entries; the open position is bought back.")
+            m = st.columns(4)
+            m[0].metric("Signals today", state.get("signals_today", 0) if current else 0)
+            m[1].metric("Trades today", state.get("trades_today", 0) if current else 0)
+            m[2].metric("Open MTM ₹ (gross)", _fmt_pnl(state.get("open_mtm_rs") if current else 0))
+            m[3].metric("Realised net ₹", _fmt_pnl(state.get("realised_rs") if current else 0))
+            trades = _rows("SELECT entry_ts, direction, symbol, qty, entry_price, stop_spot, target_spot, status, "
+                           "exit_ts, exit_reason, exit_price, net_pnl FROM trades WHERE date=? ORDER BY entry_ts",
+                           (today,))
+            if trades.empty:
+                st.caption("No trades today.")
+            else:
+                st.markdown("**Today's trades**")
+                st.dataframe(trades, hide_index=True, width="stretch")
+            sig = _rows("SELECT signal_ts, direction, spot, stop_spot, risk_pts, action FROM signals WHERE date=? "
+                        "ORDER BY signal_ts", (today,))
+            if not sig.empty:
+                st.markdown("**Today's signals, taken or not**")
+                st.dataframe(sig, hide_index=True, width="stretch")
+            ev = _rows("SELECT ts, kind, msg FROM events ORDER BY ts DESC LIMIT 15")
+            if not ev.empty:
+                st.markdown("**Recent events**")
+                st.dataframe(ev, hide_index=True, width="stretch")
+    if tab_strat.open:
+        with tab_strat:
+            st.markdown("""
+| Step | Rule |
+|---|---|
+| Swing | 1-minute candle whose high (low) is beyond the 3 before and 3 after it; known 3 candles later; reset daily |
+| Short setup | a top (higher swing high or day high), then a lower swing high, then a lower one again |
+| Long setup | the mirror on swing lows |
+| Entry | at the close of the confirming candle: short sells the ATM CE, long sells the ATM PE, at the bid |
+| Option | NIFTY nearest weekly expiry, 10 lots |
+| Stop | NIFTY touches the first lower high / higher low |
+| Target | 9 x the distance from entry to the stop |
+| Time | last entry 15:00, square off 15:15, one position at a time |
+
+Stop and target are read from completed 1-minute candles, then the option is bought back at the ask.
+`logs/second_swing_sell_paper.KILL` blocks entries and buys back the open position. These are naked short options.
+""")
+    if tab_stats.open:
+        with tab_stats:
+            d = _rows("SELECT * FROM trades WHERE status='CLOSED'")
+            st.markdown("**Pass conditions, on trades from 1 Jan to 26 Feb 2027**")
+            if gate.get("checks"):
+                st.dataframe(_pd.DataFrame([{"Condition": x["name"], "Value": x["value"],
+                                             "Met": "—" if x["ok"] is None else "✅" if x["ok"] else "❌"}
+                                            for x in gate["checks"]]), hide_index=True, width="stretch")
+                st.caption(f"Verdict {gate.get('verdict')} · {gate.get('trades', 0)} trades · capital "
+                           f"₹{gate.get('capital_rs', 0):,.0f} (₹20L assumed margin + 1.5 x largest fall) · largest "
+                           f"fall ₹{gate.get('max_drawdown_rs', 0):,.0f} = {gate.get('max_drawdown_pct_capital', 0)}% "
+                           f"of capital, {gate.get('max_drawdown_pct_peak', 0)}% of peak · below start "
+                           f"{gate.get('days_below_start', 0)} days, most ₹{gate.get('most_below_start_rs', 0):,.0f}")
+            else:
+                st.caption("Not evaluated yet.")
+            if d.empty:
+                st.info("No closed trades yet.")
+            else:
+                from live_trading.shared.hurdle import hurdle_line
+                capital = max(gate.get("capital_rs") or 0, 2_859_012)  # the backtest's standard capital
+                st.caption(hurdle_line(float(d["net_pnl"].sum()), capital, str(d["date"].min()), date.today())
+                           + f" Capital assumed: ₹{capital:,.0f}. Includes any days before 1 Jan.")
+                d["hour"] = d["entry_ts"].str[11:13] + ":00"
+                d["stop_distance"] = _pd.cut(d["risk_pts"].astype(float), [0, 10, 20, 40, 1e9],
+                                             labels=["<10", "10-20", "20-40", ">40"]).astype(str)
+                _journal_view(d, BOT, net="net_pnl", gross="gross_pnl",
+                              groups=[("direction", "Long / short"), ("exit_reason", "By exit reason"),
+                                      ("stop_distance", "By stop distance (NIFTY points)"), ("hour", "By entry hour"),
+                                      ("dte", "By days to expiry"), ("regime", "By VIX")],
+                              log_cols=["date", "direction", "symbol", "strike", "ot", "expiry", "lots", "qty",
+                                        "signal_ts", "entry_ts", "entry_price", "signal_price", "exit_ts",
+                                        "exit_price", "exit_reason", "gross_pnl", "costs", "net_pnl", "spot_entry",
+                                        "stop_spot", "target_spot", "risk_pts", "top", "l1", "l2", "dte", "vix",
+                                        "regime", "mae_rs", "mfe_rs", "ref_net_rs"])
+                both = d.dropna(subset=["ref_net_rs"])
+                if not both.empty:
+                    st.caption(f"Fill check on {len(both)} trades: paper (bid/ask) ₹{both['net_pnl'].sum():,.0f} · "
+                               f"backtest fill model ₹{both['ref_net_rs'].sum():,.0f}")
+            days = _rows("SELECT * FROM days ORDER BY date DESC")
+            if not days.empty:
+                st.markdown("**Days**")
+                st.dataframe(days, hide_index=True, width="stretch")
+    if tab_research.open:
+        with tab_research:
+            render_research_findings_tab(str(STUDY / "results_summary.md"))
+            st.markdown("---")
+            render_research_findings_tab(str(STUDY / "FORWARD.md"))
+    if tab_logs.open:
+        with tab_logs:
+            render_bot_log_tab(SPIKE_FADE_LOGS / f"{BOT}.log")
+
+
 def render_open_estimate_sell_panel(ltps: dict):
     """cs_fyers paper: sell the ATM legs that open at or above the Open Estimate; 40-session pre-registered test."""
     import pandas as _pd
@@ -15965,7 +16094,7 @@ def main():
         "🤖 NIFTY ATM Straddle Scalp", "🤖 ATM POC Reversion",
         "🤖 Straddle Spike-Fade", "🤖 Structure Sell", "🤖 FVG Reversal", "🤖 EMA Cross Sell",
         "🤖 VWAP RSI Div Sell", "🤖 Straddle Scalp (cs_fyers)", "🤖 Time-Value Seller",
-        "🤖 Nifty ICT FVG Sweep", "🤖 NIFTY Range Lock", "🤖 Expiry Straddle Sell", "🤖 Open Strangle ±300", "🤖 Open Estimate", "🤖 Open Estimate Sell", "🤖 Open Pair (cs_fyers)", "🤖 BANKNIFTY BB (crk)",
+        "🤖 Nifty ICT FVG Sweep", "🤖 NIFTY Range Lock", "🤖 Expiry Straddle Sell", "🤖 Open Strangle ±300", "🤖 Open Estimate", "🤖 Open Estimate Sell", "🤖 Second Swing Sell", "🤖 Open Pair (cs_fyers)", "🤖 BANKNIFTY BB (crk)",
         "🤖 NIFTY Expiry Hourly Straddle",
     ]
     # _GRP_OPT = DAY TRADING bots only (flat by EOD). Positional bots (held
@@ -16272,6 +16401,8 @@ def main():
     elif view == "🤖 BN ATM Carry Sell":
         render_banknifty_atm_carry_sell_panel(ltps)
 
+    elif view == "🤖 Second Swing Sell":
+        render_second_swing_sell_panel(ltps)
     elif view == "🤖 Open Estimate Sell":
         render_open_estimate_sell_panel(ltps)
     elif view == "🤖 Open Estimate":
