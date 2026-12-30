@@ -297,30 +297,40 @@ def get_history(api_key, symbol, exchange, interval, duration_days=5):
         return []
 def is_market_holiday(api_key, query_date=None, exchange=None):
     """
-    Check if a specific date is a market holiday using OpenAlgo API.
+    True if `exchange` has no session on `query_date` (default: today), per the
+    OpenAlgo market calendar. Without `exchange`, True if neither NSE nor NFO
+    trades (MCX may still hold an evening session). Weekends are True unless the
+    calendar lists a special session.
+
+    If the lookup fails, only weekends are True: a holiday is then treated as a
+    trading day. Failing the other way would block trading on a normal day and
+    never end the callers' "roll forward to the next trading day" loops.
     """
+    if query_date is None:
+        query_date = datetime.now()
+    if not isinstance(query_date, str):
+        query_date = query_date.strftime("%Y-%m-%d")
+
     try:
-        if query_date is None:
-            query_date = datetime.now().strftime("%Y-%m-%d")
-        elif isinstance(query_date, datetime):
-            query_date = query_date.strftime("%Y-%m-%d")
-
-        url = f"{HOST}/api/v1/market/holidays"
-        payload = {
-            "apikey": api_key,
-            "date": query_date
-        }
-        if exchange:
-            payload["exchange"] = exchange
-
-        response = requests.post(url, json=payload, timeout=5)
-        if response.status_code == 200:
-            data = response.json()
-            if data.get("status") == "success":
-                return data.get("data", {}).get("is_holiday", False)
-        return False
+        response = _post_with_retry(
+            f"{HOST}/api/v1/market/timings",
+            {"apikey": api_key, "date": query_date},
+            timeout=5,
+        )
+        body = response.json()
+        if response.status_code == 200 and body.get("status") == "success":
+            wanted = {exchange.upper()} if exchange else {"NSE", "NFO"}
+            return not any(row["exchange"] in wanted for row in body["data"])
+        error = f"HTTP {response.status_code}: {body}"
     except Exception as e:
-        logger.error(f"Error checking market holiday: {e}")
+        error = e
+
+    logger.warning(
+        f"Holiday lookup for {query_date} failed ({error}) — only weekends treated as closed"
+    )
+    try:
+        return datetime.strptime(query_date, "%Y-%m-%d").weekday() >= 5
+    except ValueError:
         return False
 
 
