@@ -136,10 +136,10 @@ describe('Positions close button', () => {
   it('does not colour a zero quantity as a short', async () => {
     await renderPositions([CLOSED_POSITION])
 
-    // Symbol, exchange, product, quantity - the fourth cell of the row.
+    // Symbol, exchange, product, strategy, quantity - the fifth cell of the row.
     const row = screen.getByText(CLOSED_POSITION.symbol).closest('tr')
     expect(row).not.toBeNull()
-    const quantityCell = within(row as HTMLElement).getAllByRole('cell')[3]
+    const quantityCell = within(row as HTMLElement).getAllByRole('cell')[4]
 
     expect(quantityCell).toHaveTextContent('0')
     expect(quantityCell.className).toContain('text-muted-foreground')
