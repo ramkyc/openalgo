@@ -25,3 +25,14 @@ Applies to Claude Code, Antigravity/Gemini, Codex, Cursor, or anyone else writin
 
 ## Market data location (2026-12-25)
 Market data lives on the SSD at `/Volumes/QuantData/research/` (stocks, futures, options; also `~/Developer/research/data/`). New bots and studies save market data only there; bot state, journals and logs stay with the bot. `~/Developer/options_data` is legacy and read-only. Read `~/Developer/research/docs/DATA_LAYOUT.md` before using or saving data.
+
+## Upgrading OpenAlgo: keep the strategy-wise positions view
+
+Required after every upstream update, before it is called done. It was missed once: upstream's prebuilt `frontend/dist` replaced ours, so the Strategy column and grouping vanished from the screen although the source still had them.
+
+1. Rebuild the page from our source: in `frontend/`, `npm ci && npm run build`. Never keep upstream's `frontend/dist` while our pages differ from upstream's.
+2. Run `uv run pytest test/test_frontend_dist_strategy.py` (it reads the built page), and in `frontend/`, `NODE_OPTIONS=--no-experimental-webstorage npx vitest run src/pages/Positions.test.tsx`.
+3. Commit the rebuilt `frontend/dist` (new files need `git add -f`; leave out `*.gz` and `*.br`).
+4. Open `/positions` and check Settings -> Grouping -> Strategy.
+
+Upstream added its own strategy view after release 2.0.4.4 (commits `522b777f5` and `1cfb93109`). When a release containing it is adopted, take upstream's pages and `frontend/dist` in place of ours, run `uv run upgrade/migrate_all.py`, and change the test to check upstream's version. It has no "Strategy & Underlying" grouping; ask the user before dropping ours.
