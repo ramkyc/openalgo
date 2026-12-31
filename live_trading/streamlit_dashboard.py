@@ -3104,6 +3104,10 @@ _CSF_FLEET = [
      "SELECT COUNT(*) n, MIN(date) d0 FROM days WHERE status='RAN'",
      "SELECT COUNT(*) n, SUM(net_pnl) net FROM trades WHERE status='CLOSED'",
      "1m second lower high / higher low · sells ATM · 10 lots · judged 1 Jan to 26 Feb 2027"),
+    ("SMC Sweep Sell", "smc_sweep_sell_paper", "NIFTY",
+     "SELECT COUNT(*) n, MIN(date) d0 FROM days WHERE status='RAN'",
+     "SELECT COUNT(*) n, SUM(net_pnl) net FROM trades WHERE status='CLOSED'",
+     "5s sweep / CHoCH / 50% retrace · sells ATM · 10 lots · execution review 26 Feb 2027"),
     ("Open Pair (cs_fyers)", "sensex_bnf_open_pair_live", "SENSEX/BANKNIFTY",
      "SELECT COUNT(DISTINCT trade_date) n, MIN(trade_date) d0 FROM sessions WHERE status IN ('CLOSED','ABORTED','OPEN')",
      "SELECT COUNT(*) n, SUM(net_pnl) net FROM sessions WHERE status='CLOSED'",
@@ -14477,6 +14481,129 @@ Stop and target are read from completed 1-minute candles, then the option is bou
             render_bot_log_tab(SPIKE_FADE_LOGS / f"{BOT}.log")
 
 
+def render_smc_sweep_sell_panel(ltps: dict):
+    """cs_fyers paper: NIFTY 5s sweep -> CHoCH -> 50% retrace, sold ATM option; forward run of a study's mode B."""
+    import pandas as _pd
+    BOT = "smc_sweep_sell_paper"
+    st.markdown("## 🤖 SMC Sweep Sell (paper)")
+    st.caption("NIFTY 5-second · liquidity sweep, reclaim, change of character, 50% retrace limit · bullish sells "
+               "the ATM PE, bearish the ATM CE · stop and 2R target on NIFTY · out 15:14 · 10 lots · PAPER ONLY · "
+               "first session 4 Jan 2027 · execution review 26 Feb 2027")
+    state = _load(SPIKE_FADE_LOGS / f"{BOT}_state.json") or {}
+    tab_today, tab_strat, tab_stats, tab_research, tab_logs = st.tabs(
+        ["📊 Today", "🗺️ Strategy", "📒 Journal & stats", "📖 Research Findings", "📜 Logs"], on_change="rerun")
+
+    def _rows(sql: str, params: tuple = ()) -> "_pd.DataFrame":
+        return _pd.DataFrame(_paper_db(BOT, sql, params))
+
+    if tab_today.open:
+        with tab_today:
+            today = datetime.now().date().isoformat()
+            current = state.get("date") == today
+            age = None
+            try:
+                age = (datetime.now() - datetime.fromisoformat(state.get("heartbeat_at", ""))).total_seconds()
+            except Exception:
+                pass
+            c = st.columns(4)
+            c[0].metric("Phase", state.get("phase", "?") if current else "idle")
+            c[1].metric("Last run", state.get("date", "—"))
+            c[2].metric("Heartbeat", f"{int(age)}s ago" if age is not None else "—")
+            c[3].metric("5s bars", state.get("bars_seen", 0) if current else 0)
+            if age is not None and age > 300 and current and state.get("phase") == "RUNNING":
+                st.error("Heartbeat is stale while phase=RUNNING — check the bot process.")
+            if (SPIKE_FADE_LOGS / f"{BOT}.KILL").exists():
+                st.warning(f"KILL file present (logs/{BOT}.KILL) — no new entries; open positions are bought back.")
+            m = st.columns(4)
+            m[0].metric("Signals today", state.get("signals_today", 0) if current else 0)
+            m[1].metric("Trades today", state.get("trades_today", 0) if current else 0)
+            m[2].metric("Open MTM ₹ (gross)", _fmt_pnl(state.get("open_mtm_rs") if current else 0))
+            m[3].metric("Realised net ₹", _fmt_pnl(state.get("realised_rs") if current else 0))
+            trades = _rows("SELECT entry_ts, direction, pool, symbol, qty, entry_price, stop_spot, target_spot, "
+                           "status, exit_ts, exit_reason, exit_price, net_pnl FROM trades WHERE date=? "
+                           "ORDER BY entry_ts", (today,))
+            if trades.empty:
+                st.caption("No trades today.")
+            else:
+                st.markdown("**Today's trades**")
+                st.dataframe(trades, hide_index=True, width="stretch")
+            sig = _rows("SELECT signal_ts, direction, pool, entry_spot, stop_spot, risk_pts, action, why, spot_r "
+                        "FROM signals WHERE date=? ORDER BY signal_ts", (today,))
+            if not sig.empty:
+                st.markdown("**Today's signals, taken or not**")
+                st.dataframe(sig, hide_index=True, width="stretch")
+            if current and state.get("pools"):
+                st.markdown("**Unswept liquidity pools**")
+                st.dataframe(_pd.DataFrame(state["pools"]), hide_index=True, width="stretch")
+            ev = _rows("SELECT ts, kind, msg FROM events ORDER BY ts DESC LIMIT 15")
+            if not ev.empty:
+                st.markdown("**Recent events**")
+                st.dataframe(ev, hide_index=True, width="stretch")
+    if tab_strat.open:
+        with tab_strat:
+            st.markdown("""
+| Step | Rule (frozen: study mode B) |
+|---|---|
+| Pools | opening range, previous-day high / low, equal highs / lows on 12-bar and 60-bar pivots; both sides |
+| Sweep and reclaim | NIFTY trades beyond a pool, then closes back inside it |
+| CHoCH | a 5-second close beyond the last opposite pivot |
+| Entry | limit at the 50% retrace of the move from the sweep extreme |
+| Option | sell the ATM PE (bullish) or ATM CE (bearish), nearest weekly expiry, 10 lots of 65, at the bid |
+| Stop / target | on NIFTY: the sweep extreme, and 2 times that risk (R between 6 and 40 points) |
+| Time | square off 15:14 · one open trade per direction |
+| Skipped option leg | spread over 8%, quote older than 10 s, or the signal seen late |
+
+Exits are bought back at the ask. `logs/smc_sweep_sell_paper.KILL` blocks entries and buys back open
+positions. These are naked short options. The study has not shown an edge.
+""")
+    if tab_stats.open:
+        with tab_stats:
+            st.info("The 26 Feb 2027 review judges execution only: signal match with the study, fill realism, "
+                    "slippage and costs. The edge verdict is the study's, at 110 sessions (about end April 2027). "
+                    "February results do not change the rules.")
+            d = _rows("SELECT * FROM trades WHERE status='CLOSED'")
+            if d.empty:
+                st.info("No closed trades yet.")
+            else:
+                from live_trading.shared.hurdle import hurdle_line
+                capital = 4_000_000  # one CE and one PE short of 10 lots can be open together
+                st.caption(hurdle_line(float(d["net_pnl"].sum()), capital, str(d["date"].min()), date.today())
+                           + f" Capital assumed: ₹{capital:,.0f}.")
+                k = st.columns(3)
+                k[0].metric("Slippage ₹ (total)", _fmt_pnl(d["slippage_rs"].astype(float).sum()))
+                k[1].metric("Mean spot R", f"{d['spot_r'].astype(float).mean():+.3f}")
+                k[2].metric("Costs ₹", f"{d['costs'].astype(float).sum():,.0f}")
+                d["hour"] = d["entry_ts"].str[11:13] + ":00"
+                d["risk_band"] = _pd.cut(d["risk_pts"].astype(float), [0, 10, 20, 30, 1e9],
+                                         labels=["6-10", "10-20", "20-30", "30-40"]).astype(str)
+                _journal_view(d, BOT, net="net_pnl", gross="gross_pnl",
+                              groups=[("direction", "Long / short"), ("pool", "By pool"),
+                                      ("exit_reason", "By exit reason"), ("risk_band", "By R (NIFTY points)"),
+                                      ("hour", "By entry hour"), ("dte", "By days to expiry"), ("regime", "By VIX")],
+                              log_cols=["date", "direction", "pool", "symbol", "strike", "ot", "expiry", "lots", "qty",
+                                        "signal_ts", "entry_ts", "signal_price", "entry_price", "exit_ts",
+                                        "exit_signal_price", "exit_price", "exit_reason", "slippage_rs", "gross_pnl",
+                                        "costs", "net_pnl", "spot_r", "risk_pts", "stop_spot", "target_spot",
+                                        "level_price", "extreme_price", "dte", "vix", "regime", "mae_rs", "mfe_rs"])
+            days = _rows("SELECT * FROM days ORDER BY date DESC")
+            if not days.empty:
+                st.markdown("**Days** (bars_ws from live ticks, bars_hist filled from history)")
+                st.dataframe(days, hide_index=True, width="stretch")
+            skipped = _rows("SELECT signal_ts, direction, pool, risk_pts, action, why, spot_r FROM signals "
+                            "WHERE action NOT LIKE 'sold%' ORDER BY signal_ts DESC")
+            if not skipped.empty:
+                st.markdown("**Signals not traded**")
+                st.dataframe(skipped, hide_index=True, width="stretch")
+    if tab_research.open:
+        with tab_research:
+            render_research_findings_tab("smc_5s_structure_study/FINDINGS_stage2.md")
+            st.markdown("---")
+            render_research_findings_tab("smc_5s_structure_study/FORWARD_STATUS.md")
+    if tab_logs.open:
+        with tab_logs:
+            render_bot_log_tab(SPIKE_FADE_LOGS / f"{BOT}.log")
+
+
 def render_open_estimate_sell_panel(ltps: dict):
     """cs_fyers paper: sell the ATM legs that open at or above the Open Estimate; 40-session pre-registered test."""
     import pandas as _pd
@@ -16094,7 +16221,7 @@ def main():
         "🤖 NIFTY ATM Straddle Scalp", "🤖 ATM POC Reversion",
         "🤖 Straddle Spike-Fade", "🤖 Structure Sell", "🤖 FVG Reversal", "🤖 EMA Cross Sell",
         "🤖 VWAP RSI Div Sell", "🤖 Straddle Scalp (cs_fyers)", "🤖 Time-Value Seller",
-        "🤖 Nifty ICT FVG Sweep", "🤖 NIFTY Range Lock", "🤖 Expiry Straddle Sell", "🤖 Open Strangle ±300", "🤖 Open Estimate", "🤖 Open Estimate Sell", "🤖 Second Swing Sell", "🤖 Open Pair (cs_fyers)", "🤖 BANKNIFTY BB (crk)",
+        "🤖 Nifty ICT FVG Sweep", "🤖 NIFTY Range Lock", "🤖 Expiry Straddle Sell", "🤖 Open Strangle ±300", "🤖 Open Estimate", "🤖 Open Estimate Sell", "🤖 Second Swing Sell", "🤖 SMC Sweep Sell", "🤖 Open Pair (cs_fyers)", "🤖 BANKNIFTY BB (crk)",
         "🤖 NIFTY Expiry Hourly Straddle",
     ]
     # _GRP_OPT = DAY TRADING bots only (flat by EOD). Positional bots (held
@@ -16403,6 +16530,8 @@ def main():
 
     elif view == "🤖 Second Swing Sell":
         render_second_swing_sell_panel(ltps)
+    elif view == "🤖 SMC Sweep Sell":
+        render_smc_sweep_sell_panel(ltps)
     elif view == "🤖 Open Estimate Sell":
         render_open_estimate_sell_panel(ltps)
     elif view == "🤖 Open Estimate":

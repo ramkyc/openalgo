@@ -264,6 +264,8 @@ SOURCES = [
         r, n, "open_estimate_sell_paper", where_open="status='OPEN'", fixed_side="SELL", **_TRADES)),
     ("Second Swing Sell", False, lambda r, n: _trade_table(
         r, n, "second_swing_sell_paper", where_open="status='OPEN'", fixed_side="SELL", **_TRADES)),
+    ("SMC Sweep Sell", False, lambda r, n: _trade_table(
+        r, n, "smc_sweep_sell_paper", where_open="status='OPEN'", fixed_side="SELL", **_TRADES)),
     ("Iron Fly Positional TP", True, _iron_fly),
     ("NIFTY BTST Option Buying", True, lambda r, n: _trade_table(
         r, n, "nifty_btst_option_buying", where_open="status<>'CLOSED'", fixed_side="BUY", **_TRADES)),
